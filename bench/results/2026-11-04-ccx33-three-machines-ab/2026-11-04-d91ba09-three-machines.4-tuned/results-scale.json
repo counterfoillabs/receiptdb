@@ -1,0 +1,258 @@
+{
+  "chunks": 1000000,
+  "bulk_load_s": 157.0,
+  "index": {
+    "model": "bench@384",
+    "vectors": 1000000,
+    "dim": 384,
+    "m": 24,
+    "ef_construction": 256,
+    "ef_search": 400,
+    "maintenance_work_mem": "2GB",
+    "state": "ready",
+    "replaced": false
+  },
+  "index_build_s": 228.0,
+  "table_sizes": {
+    "edges": "238 MB",
+    "records": "827 MB",
+    "vectors": "2075 MB"
+  },
+  "ann_filtered": {
+    "ef_search=100": {
+      "p50_ms": 5.26,
+      "p95_ms": 7.07,
+      "recall@10": 0.995,
+      "ci95": 0.003,
+      "queries": 200,
+      "fingerprint": "597c3b9603e0"
+    },
+    "ef_search=200": {
+      "p50_ms": 5.48,
+      "p95_ms": 6.82,
+      "recall@10": 0.997,
+      "ci95": 0.003,
+      "queries": 200,
+      "fingerprint": "e867a88dabe7"
+    },
+    "ef_search=400": {
+      "p50_ms": 5.42,
+      "p95_ms": 5.97,
+      "recall@10": 0.997,
+      "ci95": 0.003,
+      "queries": 200,
+      "fingerprint": "e867a88dabe7"
+    }
+  },
+  "builds": [
+    {
+      "build": 1,
+      "index": {
+        "model": "bench@384",
+        "vectors": 1000000,
+        "dim": 384,
+        "m": 24,
+        "ef_construction": 256,
+        "ef_search": 400,
+        "maintenance_work_mem": "2GB",
+        "state": "ready",
+        "replaced": false
+      },
+      "index_build_s": 228.0,
+      "index_oid": 22947,
+      "index_bytes": 1218699264,
+      "ef_order": [
+        100,
+        200,
+        400
+      ],
+      "ann_filtered": {
+        "ef_search=100": {
+          "p50_ms": 5.26,
+          "p95_ms": 7.07,
+          "recall@10": 0.995,
+          "ci95": 0.003,
+          "queries": 200,
+          "fingerprint": "597c3b9603e0"
+        },
+        "ef_search=200": {
+          "p50_ms": 5.48,
+          "p95_ms": 6.82,
+          "recall@10": 0.997,
+          "ci95": 0.003,
+          "queries": 200,
+          "fingerprint": "e867a88dabe7"
+        },
+        "ef_search=400": {
+          "p50_ms": 5.42,
+          "p95_ms": 5.97,
+          "recall@10": 0.997,
+          "ci95": 0.003,
+          "queries": 200,
+          "fingerprint": "e867a88dabe7"
+        }
+      }
+    },
+    {
+      "build": 2,
+      "index": {
+        "model": "bench@384",
+        "vectors": 1000000,
+        "dim": 384,
+        "m": 24,
+        "ef_construction": 256,
+        "ef_search": 400,
+        "maintenance_work_mem": "2GB",
+        "state": "ready",
+        "replaced": false
+      },
+      "index_build_s": 230.9,
+      "index_oid": 22950,
+      "index_bytes": 1218830336,
+      "ef_order": [
+        200,
+        400,
+        100
+      ],
+      "ann_filtered": {
+        "ef_search=100": {
+          "p50_ms": 4.51,
+          "p95_ms": 5.0,
+          "recall@10": 0.972,
+          "ci95": 0.022,
+          "queries": 200,
+          "fingerprint": "c290a4888617"
+        },
+        "ef_search=200": {
+          "p50_ms": 5.6,
+          "p95_ms": 7.0,
+          "recall@10": 0.987,
+          "ci95": 0.014,
+          "queries": 200,
+          "fingerprint": "ae60fe81e13b"
+        },
+        "ef_search=400": {
+          "p50_ms": 5.27,
+          "p95_ms": 5.9,
+          "recall@10": 0.997,
+          "ci95": 0.003,
+          "queries": 200,
+          "fingerprint": "e867a88dabe7"
+        }
+      }
+    },
+    {
+      "build": 3,
+      "index": {
+        "model": "bench@384",
+        "vectors": 1000000,
+        "dim": 384,
+        "m": 24,
+        "ef_construction": 256,
+        "ef_search": 400,
+        "maintenance_work_mem": "2GB",
+        "state": "ready",
+        "replaced": false
+      },
+      "index_build_s": 228.6,
+      "index_oid": 22951,
+      "index_bytes": 1218871296,
+      "ef_order": [
+        400,
+        100,
+        200
+      ],
+      "ann_filtered": {
+        "ef_search=100": {
+          "p50_ms": 4.82,
+          "p95_ms": 5.95,
+          "recall@10": 0.99,
+          "ci95": 0.01,
+          "queries": 200,
+          "fingerprint": "53fca54b4676"
+        },
+        "ef_search=200": {
+          "p50_ms": 5.05,
+          "p95_ms": 6.07,
+          "recall@10": 0.991,
+          "ci95": 0.01,
+          "queries": 200,
+          "fingerprint": "0c5bcc7c6d5a"
+        },
+        "ef_search=400": {
+          "p50_ms": 5.85,
+          "p95_ms": 6.77,
+          "recall@10": 0.996,
+          "ci95": 0.003,
+          "queries": 200,
+          "fingerprint": "02d46bc54c2f"
+        }
+      }
+    }
+  ],
+  "build_spread": {
+    "index_build_s": {
+      "mean": 229.167,
+      "min": 228.0,
+      "max": 230.9
+    },
+    "ef_search=100": {
+      "recall@10": {
+        "mean": 0.986,
+        "min": 0.972,
+        "max": 0.995
+      },
+      "p50_ms": {
+        "mean": 4.863,
+        "min": 4.51,
+        "max": 5.26
+      },
+      "distinct_fingerprints": 3
+    },
+    "ef_search=200": {
+      "recall@10": {
+        "mean": 0.992,
+        "min": 0.987,
+        "max": 0.997
+      },
+      "p50_ms": {
+        "mean": 5.377,
+        "min": 5.05,
+        "max": 5.6
+      },
+      "distinct_fingerprints": 3
+    },
+    "ef_search=400": {
+      "recall@10": {
+        "mean": 0.997,
+        "min": 0.996,
+        "max": 0.997
+      },
+      "p50_ms": {
+        "mean": 5.513,
+        "min": 5.27,
+        "max": 5.85
+      },
+      "distinct_fingerprints": 2
+    }
+  },
+  "mixed_workload": {
+    "seconds": 53.8,
+    "writers": 4,
+    "readers": 4,
+    "sources": 2000,
+    "chunks_written": 38000,
+    "chunks_per_s": 705.9,
+    "batches_ok": 190,
+    "batches_refused_after_retraction": 5,
+    "batch_p50_s": 1.096,
+    "search_p50_ms": 7.91,
+    "search_p95_ms": 17.26,
+    "searches": 22106,
+    "retractions": 53,
+    "all_committed_chunks_present": true,
+    "chunks_without_embedding": 0,
+    "errors": [],
+    "hung_threads": []
+  }
+}

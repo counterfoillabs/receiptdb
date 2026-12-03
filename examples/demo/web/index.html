@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quillmere assistant on ReceiptDB</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <div class="brand">
+      <span class="dot" aria-hidden="true"></span>
+      <span class="name">ReceiptDB</span>
+      <span class="mono live">LIVE DEMO</span>
+    </div>
+    <nav aria-label="Demo steps" class="nav">
+      <span id="tabs" class="tabs"></span>
+      <button type="button" id="notes-toggle" class="ghost" aria-pressed="false" aria-keyshortcuts="N"
+        title="Presenter mode: what to say at each step, and the keys">Presenter</button>
+      <button type="button" id="reset" class="ghost" aria-keyshortcuts="R">Reset</button>
+      <button type="button" id="pack" class="pill"
+        title="Download this session’s evidence: its receipts, the results of steps 4 to 6, SUMMARY.md and MANIFEST.txt">Evidence pack</button>
+      <button type="button" id="next" class="next" aria-keyshortcuts="ArrowRight">Next</button>
+    </nav>
+  </header>
+
+  <div class="intro" aria-live="polite">
+    <h1 id="title"></h1>
+    <p class="sentence"><span id="headline"></span></p>
+    <p id="headsub" class="facts"></p>
+  </div>
+  <div id="confirm" class="confirm" role="alertdialog" aria-labelledby="confirm-text" hidden>
+    <span id="confirm-text">Reset the demo? The stack restarts and every step's results go.</span>
+    <button type="button" id="confirm-yes" class="pill danger">Reset</button>
+    <button type="button" id="confirm-no" class="pill">Cancel</button>
+  </div>
+  <p id="error" class="error" role="alert" hidden></p>
+  <p id="notes" class="notes" hidden></p>
+
+  <main class="zones">
+    <section id="left" class="assistant" aria-label="The assistant"></section>
+    <figure id="right" class="stage" aria-label="What ReceiptDB recorded: the lineage and its receipt">
+      <div id="graph" class="graph"></div>
+      <div id="legend" class="legend" role="list" aria-label="What the colours mean"></div>
+      <div id="inspector" class="inspector" aria-live="polite"></div>
+    </figure>
+  </main>
+
+  <p class="foot"><span>Every record, status and count on the right is read live from ReceiptDB. Quillmere and its
+    people are fictional.</span> <span id="mode" class="mode"></span></p>
+</div>
+</body>
+</html>

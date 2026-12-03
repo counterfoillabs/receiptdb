@@ -1,0 +1,283 @@
+{
+  "k": 10,
+  "queries": 200,
+  "versions": {
+    "pg": "PostgreSQL 17.11 (Debian 17.11-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit",
+    "pgvector": "0.8.6"
+  },
+  "corpora": {
+    "clustered": {
+      "vectors": 1000000,
+      "dim": 384,
+      "m": 24,
+      "ef_construction": 128,
+      "ef_search": 400,
+      "bytes per stored vector": {
+        "vector": 1544,
+        "bit": 56,
+        "halfvec": 776
+      },
+      "variants": {
+        "vector": {
+          "index_MB": 2048.0,
+          "index_bytes_per_vector": 2048,
+          "build_s": 1547.1,
+          "ef_search": 400,
+          "p50_ms": 4.84,
+          "p95_ms": 8.89,
+          "recall@10": 0.983,
+          "ci95": 0.014,
+          "queries": 200
+        },
+        "vector, ef_search 400": {
+          "index_MB": 2048.0,
+          "index_bytes_per_vector": 2048,
+          "build_s": 1547.1,
+          "ef_search": 400,
+          "p50_ms": 4.86,
+          "p95_ms": 9.06,
+          "recall@10": 0.983,
+          "ci95": 0.014,
+          "queries": 200
+        },
+        "halfvec": {
+          "index_MB": 1213.6,
+          "index_bytes_per_vector": 1214,
+          "build_s": 1230.7,
+          "ef_search": 400,
+          "p50_ms": 4.75,
+          "p95_ms": 8.77,
+          "recall@10": 0.991,
+          "ci95": 0.004,
+          "queries": 200
+        },
+        "halfvec, re-ranked 2k": {
+          "index_MB": 1213.6,
+          "index_bytes_per_vector": 1214,
+          "build_s": 1230.7,
+          "ef_search": 400,
+          "p50_ms": 4.8,
+          "p95_ms": 6.88,
+          "recall@10": 0.995,
+          "ci95": 0.003,
+          "queries": 200
+        },
+        "binary x4, re-ranked": {
+          "index_MB": 456.2,
+          "index_bytes_per_vector": 456,
+          "build_s": 818.7,
+          "ef_search": 400,
+          "p50_ms": 4.64,
+          "p95_ms": 8.16,
+          "recall@10": 0.15,
+          "ci95": 0.016,
+          "queries": 200
+        },
+        "binary x10, re-ranked": {
+          "index_MB": 456.2,
+          "index_bytes_per_vector": 456,
+          "build_s": 818.7,
+          "ef_search": 400,
+          "p50_ms": 4.86,
+          "p95_ms": 7.5,
+          "recall@10": 0.303,
+          "ci95": 0.022,
+          "queries": 200
+        },
+        "binary x40, re-ranked": {
+          "index_MB": 456.2,
+          "index_bytes_per_vector": 456,
+          "build_s": 818.7,
+          "ef_search": 400,
+          "p50_ms": 5.97,
+          "p95_ms": 9.12,
+          "recall@10": 0.718,
+          "ci95": 0.021,
+          "queries": 200
+        }
+      }
+    },
+    "uniform": {
+      "vectors": 200000,
+      "dim": 384,
+      "m": 16,
+      "ef_construction": 64,
+      "ef_search": 100,
+      "bytes per stored vector": {
+        "vector": 1544,
+        "bit": 56,
+        "halfvec": 776
+      },
+      "variants": {
+        "vector": {
+          "index_MB": 409.6,
+          "index_bytes_per_vector": 2048,
+          "build_s": 284.0,
+          "ef_search": 100,
+          "p50_ms": 8.24,
+          "p95_ms": 9.99,
+          "recall@10": 0.074,
+          "ci95": 0.012,
+          "queries": 200
+        },
+        "vector, ef_search 400": {
+          "index_MB": 409.6,
+          "index_bytes_per_vector": 2048,
+          "build_s": 284.0,
+          "ef_search": 400,
+          "p50_ms": 27.16,
+          "p95_ms": 30.71,
+          "recall@10": 0.219,
+          "ci95": 0.018,
+          "queries": 200
+        },
+        "halfvec": {
+          "index_MB": 234.1,
+          "index_bytes_per_vector": 1170,
+          "build_s": 172.1,
+          "ef_search": 100,
+          "p50_ms": 6.02,
+          "p95_ms": 8.43,
+          "recall@10": 0.071,
+          "ci95": 0.011,
+          "queries": 200
+        },
+        "halfvec, re-ranked 2k": {
+          "index_MB": 234.1,
+          "index_bytes_per_vector": 1170,
+          "build_s": 172.1,
+          "ef_search": 100,
+          "p50_ms": 6.06,
+          "p95_ms": 7.94,
+          "recall@10": 0.071,
+          "ci95": 0.011,
+          "queries": 200
+        },
+        "binary x4, re-ranked": {
+          "index_MB": 69.7,
+          "index_bytes_per_vector": 349,
+          "build_s": 55.7,
+          "ef_search": 100,
+          "p50_ms": 2.36,
+          "p95_ms": 3.97,
+          "recall@10": 0.032,
+          "ci95": 0.007,
+          "queries": 200
+        },
+        "binary x10, re-ranked": {
+          "index_MB": 69.7,
+          "index_bytes_per_vector": 349,
+          "build_s": 55.7,
+          "ef_search": 100,
+          "p50_ms": 2.42,
+          "p95_ms": 2.74,
+          "recall@10": 0.039,
+          "ci95": 0.008,
+          "queries": 200
+        },
+        "binary x40, re-ranked": {
+          "index_MB": 69.7,
+          "index_bytes_per_vector": 349,
+          "build_s": 55.7,
+          "ef_search": 400,
+          "p50_ms": 6.77,
+          "p95_ms": 10.74,
+          "recall@10": 0.125,
+          "ci95": 0.013,
+          "queries": 200
+        }
+      }
+    },
+    "squad": {
+      "vectors": 18891,
+      "dim": 384,
+      "m": 16,
+      "ef_construction": 64,
+      "ef_search": 100,
+      "bytes per stored vector": {
+        "vector": 1544,
+        "bit": 56,
+        "halfvec": 776
+      },
+      "variants": {
+        "vector": {
+          "index_MB": 38.7,
+          "index_bytes_per_vector": 2049,
+          "build_s": 1.5,
+          "ef_search": 100,
+          "p50_ms": 1.85,
+          "p95_ms": 2.5,
+          "recall@10": 0.99,
+          "ci95": 0.006,
+          "queries": 200
+        },
+        "vector, ef_search 400": {
+          "index_MB": 38.7,
+          "index_bytes_per_vector": 2049,
+          "build_s": 1.5,
+          "ef_search": 400,
+          "p50_ms": 2.46,
+          "p95_ms": 5.0,
+          "recall@10": 1.0,
+          "ci95": 0.001,
+          "queries": 200
+        },
+        "halfvec": {
+          "index_MB": 22.1,
+          "index_bytes_per_vector": 1171,
+          "build_s": 1.5,
+          "ef_search": 100,
+          "p50_ms": 1.84,
+          "p95_ms": 2.45,
+          "recall@10": 0.992,
+          "ci95": 0.004,
+          "queries": 200
+        },
+        "halfvec, re-ranked 2k": {
+          "index_MB": 22.1,
+          "index_bytes_per_vector": 1171,
+          "build_s": 1.5,
+          "ef_search": 100,
+          "p50_ms": 1.8,
+          "p95_ms": 2.51,
+          "recall@10": 0.992,
+          "ci95": 0.004,
+          "queries": 200
+        },
+        "binary x4, re-ranked": {
+          "index_MB": 6.6,
+          "index_bytes_per_vector": 349,
+          "build_s": 1.2,
+          "ef_search": 100,
+          "p50_ms": 1.12,
+          "p95_ms": 1.38,
+          "recall@10": 0.785,
+          "ci95": 0.029,
+          "queries": 200
+        },
+        "binary x10, re-ranked": {
+          "index_MB": 6.6,
+          "index_bytes_per_vector": 349,
+          "build_s": 1.2,
+          "ef_search": 100,
+          "p50_ms": 1.66,
+          "p95_ms": 2.0,
+          "recall@10": 0.89,
+          "ci95": 0.023,
+          "queries": 200
+        },
+        "binary x40, re-ranked": {
+          "index_MB": 6.6,
+          "index_bytes_per_vector": 349,
+          "build_s": 1.2,
+          "ef_search": 400,
+          "p50_ms": 2.47,
+          "p95_ms": 5.09,
+          "recall@10": 0.97,
+          "ci95": 0.011,
+          "queries": 200
+        }
+      }
+    }
+  }
+}

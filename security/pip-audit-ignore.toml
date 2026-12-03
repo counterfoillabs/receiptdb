@@ -1,0 +1,3 @@
+# Accepted pip-audit findings (roadmap M5-04 piece 3; scripts/audit-deps.py). Each entry: the advisory's id, the
+# reason, who accepted it, when, and an expiry at most 90 days on, after which it is no longer applied and
+# tests/test_security_ignores.py fails until it is reviewed: renewed with a new date, or the finding fixed.

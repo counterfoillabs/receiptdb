@@ -1,0 +1,40 @@
+name: Benchmark smoke gate
+
+# A reduced benchmark every night (roadmap M1-23): ingest throughput, filtered ANN latency and recall,
+# and API searches/s with one server process, compared with bench/baselines/smoke-github-ubuntu-latest.json.
+# The gate is armed (2026-10-05: a floor baseline from seven nightly runs, bench/baselines/README.md); without a baseline
+# the job reports and passes. Hosted runners aren't fixed hardware: M5-07 moves this to a dedicated machine.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env: { POSTGRES_USER: receipt, POSTGRES_PASSWORD: receipt, POSTGRES_DB: receipt }
+        ports: ["54329:5432"]
+        options: --health-cmd "pg_isready -U receipt -d receipt" --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - name: Install  # from uv.lock; numpy, which bench/smoke.py imports, from the bench-smoke group
+        run: uv sync --frozen --extra dev --extra server --group bench-smoke
+      - name: Smoke benchmark and gate
+        run: python -m bench.smoke --label github-ubuntu-latest --seconds 10 --out bench/runs/smoke.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: smoke
+          path: bench/runs/smoke.json

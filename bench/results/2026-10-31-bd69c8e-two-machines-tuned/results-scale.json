@@ -1,0 +1,63 @@
+{
+  "chunks": 1000000,
+  "bulk_load_s": 147.8,
+  "index": {
+    "model": "bench@384",
+    "vectors": 1000000,
+    "dim": 384,
+    "m": 24,
+    "ef_construction": 128,
+    "ef_search": 400,
+    "maintenance_work_mem": "2GB",
+    "state": "ready",
+    "replaced": false
+  },
+  "index_build_s": 160.8,
+  "table_sizes": {
+    "edges": "238 MB",
+    "records": "827 MB",
+    "vectors": "2075 MB"
+  },
+  "ann_filtered": {
+    "ef_search=100": {
+      "p50_ms": 3.59,
+      "p95_ms": 4.14,
+      "recall@10": 0.98,
+      "ci95": 0.014,
+      "queries": 200
+    },
+    "ef_search=200": {
+      "p50_ms": 3.71,
+      "p95_ms": 4.17,
+      "recall@10": 0.981,
+      "ci95": 0.014,
+      "queries": 200
+    },
+    "ef_search=400": {
+      "p50_ms": 4.03,
+      "p95_ms": 4.54,
+      "recall@10": 0.982,
+      "ci95": 0.014,
+      "queries": 200
+    }
+  },
+  "mixed_workload": {
+    "seconds": 56.4,
+    "writers": 4,
+    "readers": 4,
+    "sources": 2000,
+    "chunks_written": 40400,
+    "chunks_per_s": 715.9,
+    "batches_ok": 202,
+    "batches_refused_after_retraction": 5,
+    "batch_p50_s": 1.062,
+    "search_p50_ms": 5.75,
+    "search_p95_ms": 12.41,
+    "searches": 31765,
+    "retractions": 55,
+    "all_committed_chunks_present": true,
+    "chunks_without_embedding": 0,
+    "errors": [],
+    "hung_threads": []
+  }
+}

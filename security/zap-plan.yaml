@@ -1,0 +1,48 @@
+# The ZAP automation plan (roadmap M5-04 piece 4, design section 5): the server's served OpenAPI document imported, every
+# request authenticated, the seeded IDs requested, a passive then an active scan (the API policy, capped), the accepted
+# findings filtered (security/zap-alert-filters.yaml, each with a reason and an expiry), the reports written, and the run
+# failing on a High. scripts/zap_plan.py sets the values marked below on the parsed plan; scripts/zap-scan.sh runs it,
+# then checks from the server's own log that the scan reached every operation past authentication (FD-1).
+env:
+  contexts:
+    - name: receiptdb
+      urls: []  # the target, set by scripts/zap_plan.py on the parsed plan
+  parameters:
+    failOnError: true
+    failOnWarning: false
+    progressToStdout: true
+jobs:
+  - type: replacer
+    parameters: { deleteAllRules: true }
+    rules:
+      - description: the API key on every request
+        matchType: req_header
+        matchString: Authorization
+        matchRegex: false
+        replacementString: ""  # "Bearer <key>", set by scripts/zap_plan.py; the plan is kept private (FD-8)
+  - type: openapi
+    parameters:
+      apiFile: /zap/wrk/openapi.json  # the served document, fetched with the key by scripts/zap_plan.py
+      targetUrl: ""  # the target, set by scripts/zap_plan.py
+  - type: requestor  # the seeded records and hold, so the {rid} and {hold_id} routes reach something
+    requests: []  # filled by scripts/zap_plan.py from scripts/zap-seed.py's output: method, query and body
+  - type: passiveScan-wait
+    parameters: { maxDuration: 5 }
+  - type: activeScan
+    parameters:
+      context: receiptdb
+      maxScanDurationInMins: 20
+      maxRuleDurationInMins: 2
+    policyDefinition:
+      defaultStrength: medium
+      defaultThreshold: medium
+      rules:  # off: DOM XSS drives real browsers (a Firefox per thread, out of memory on a laptop's Docker) to run a page's
+        - { id: 40026, strength: medium, threshold: "off" }  # script; the API answers JSON, and reflected XSS (40012) stays on
+  - type: alertFilter
+    alertFilters: []  # filled by scripts/zap_plan.py from security/zap-alert-filters.yaml
+  - type: report
+    parameters: { template: traditional-html, reportDir: /zap/wrk/out, reportFile: zap-report.html }
+  - type: report
+    parameters: { template: sarif-json, reportDir: /zap/wrk/out, reportFile: zap-report.sarif.json }  # ZAP appends .json otherwise
+  - type: exitStatus
+    parameters: { errorLevel: High, warnLevel: Medium, okExitValue: 0, warnExitValue: 0, errorExitValue: 1 }

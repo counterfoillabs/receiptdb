@@ -1,0 +1,80 @@
+# Secrets from HashiCorp Vault through the Vault Agent injector (docs/ops/security.md, "Secrets from Vault").
+#   helm install receiptdb oci://ghcr.io/counterfoillabs/charts/receiptdb --version <version> -f vault-agent.yaml
+#
+# What Vault needs (names are this file's; change them together):
+# - Kubernetes auth with a role `receiptdb` bound to the service account `receiptdb` in this namespace, whose policy
+#   allows `read` on database/static-creds/receiptdb and secret/data/receiptdb, and `update` on
+#   transit/decrypt/receiptdb;
+# - the database engine with a static role `receiptdb` over the Postgres role the server connects as (static, not
+#   dynamic: the server owns the tables it migrates; docs/limitations.md);
+# - Transit with a key `receiptdb`, and the master key's ciphertext in KV at secret/receiptdb, field
+#   master_key_ciphertext (`vault write -f transit/datakey/wrapped/receiptdb bits=256` makes one; docs/enterprise/key-management.md),
+#   beside api_key and license.
+#
+# The API pods run the Agent as a sidecar: it renders the files below, re-renders the DSN when Vault rotates the
+# password (the server reads it at each new connection), and its listener on 127.0.0.1:8200 adds its own token to
+# the one Transit call the server makes at start (RECEIPTDB_VAULT_AUTH=agent: the pod holds no Vault credential).
+# The watchers (the connectors' and the authorization watcher) run it as a sidecar too, since they run for ever and
+# a DSN rendered once breaks their next connection after the first rotation; they take jobEnv, so they log in
+# themselves for the Transit call, and the listener goes unused there.
+# The Jobs (the index Job, the CronJobs, the `pii scan` Job) run it as an init container only, since a sidecar would
+# keep their pods from completing; with no listener there, they log in themselves (jobEnv: kubernetes auth, the same
+# role).
+
+existingSecret: ""   # every secret from files: no envFrom
+requireSubjectSecret: false   # crypto-shredding derives the subject secret from the master key
+
+serviceAccount:
+  create: true
+  name: receiptdb
+  automountToken: true   # the Agent's injector and the Jobs' Kubernetes login read the account's token
+
+env:
+  RECEIPTDB_SCHEMA: receipt
+  RECEIPTDB_DSN_FILE: /vault/secrets/dsn
+  RECEIPTDB_API_KEY_FILE: /vault/secrets/api-key
+  # While the API key is rotated (docs/ops/security.md, "Rotating the API key"): the old key as api_key_previous in KV,
+  # rendered by the commented annotations below, and when it stops being accepted (not a secret, so no _FILE form):
+  # RECEIPTDB_API_KEY_PREVIOUS_FILE: /vault/secrets/api-key-previous
+  # RECEIPTDB_API_KEY_PREVIOUS_UNTIL: "2026-11-04T12:00:00Z"
+  RECEIPTDB_LICENSE_FILE: /vault/secrets/license
+  RECEIPTDB_MASTER_KEY_VAULT_CIPHERTEXT_FILE: /vault/secrets/master-key-ciphertext
+  RECEIPTDB_MASTER_KEY_VAULT_KEY: receiptdb
+  RECEIPTDB_VAULT_AUTH: agent
+  VAULT_ADDR: http://127.0.0.1:8200          # the Agent's listener (agent-cache-enable below)
+
+jobEnv:
+  RECEIPTDB_VAULT_AUTH: kubernetes
+  RECEIPTDB_VAULT_ROLE: receiptdb
+  VAULT_ADDR: https://vault.vault.svc:8200   # Vault itself
+  # VAULT_CACERT: /vault/tls/ca.crt          # a private CA (mounted through extraVolumes)
+
+podAnnotations: &agent
+  vault.hashicorp.com/agent-inject: "true"
+  vault.hashicorp.com/role: receiptdb
+  vault.hashicorp.com/agent-cache-enable: "true"
+  vault.hashicorp.com/agent-cache-use-auto-auth-token: "force"
+  vault.hashicorp.com/agent-init-first: "true"     # before the migrate init container, which reads the files below
+  vault.hashicorp.com/agent-inject-secret-dsn: database/static-creds/receiptdb
+  vault.hashicorp.com/agent-inject-template-dsn: |
+    {{- with secret "database/static-creds/receiptdb" -}}
+    postgresql://{{ .Data.username }}:{{ .Data.password }}@db.example.internal:5432/receipt?sslmode=require
+    {{- end -}}
+  vault.hashicorp.com/agent-inject-secret-api-key: secret/data/receiptdb
+  vault.hashicorp.com/agent-inject-template-api-key: |
+    {{- with secret "secret/data/receiptdb" -}}{{ .Data.data.api_key }}{{- end -}}
+  # vault.hashicorp.com/agent-inject-secret-api-key-previous: secret/data/receiptdb   # during a rotation only
+  # vault.hashicorp.com/agent-inject-template-api-key-previous: |
+  #   {{- with secret "secret/data/receiptdb" -}}{{ .Data.data.api_key_previous }}{{- end -}}
+  vault.hashicorp.com/agent-inject-secret-license: secret/data/receiptdb
+  vault.hashicorp.com/agent-inject-template-license: |
+    {{- with secret "secret/data/receiptdb" -}}{{ .Data.data.license }}{{- end -}}
+  vault.hashicorp.com/agent-inject-secret-master-key-ciphertext: secret/data/receiptdb
+  vault.hashicorp.com/agent-inject-template-master-key-ciphertext: |
+    {{- with secret "secret/data/receiptdb" -}}{{ .Data.data.master_key_ciphertext }}{{- end -}}
+
+jobPodAnnotations:
+  <<: *agent
+  vault.hashicorp.com/agent-pre-populate-only: "true"   # an init container only: the Job's pod completes
+
+watcherPodAnnotations: *agent   # a sidecar: the DSN re-rendered at each rotation (never agent-pre-populate-only here)

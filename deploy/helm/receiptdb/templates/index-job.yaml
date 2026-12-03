@@ -1,0 +1,58 @@
+{{- if .Values.indexJob.enabled }}
+---
+# Builds the search index after every install and upgrade, in this schema and every tenant's: a
+# ledger that has outgrown exact search gets its HNSW index (docs/ops/scaling.md, "The search
+# index"). Builds run CONCURRENTLY, so traffic keeps flowing; a ledger with a ready index, or with
+# too few vectors to need one, is skipped in a moment. Delete the Job to interrupt a build.
+#
+# Not a Helm hook: Helm waits for a hook Job to finish, and a first build on a large ledger outlasts
+# `helm upgrade`'s timeout, failing a release whose pods rolled (and `--atomic` then rolls back to an image that
+# refuses the migrated schema). So it is a plain Job, one per revision, that `helm upgrade --wait` doesn't wait for
+# (`--wait-for-jobs` would). `helm.sh/resource-policy: keep` stops the next upgrade deleting it mid-build when its
+# revision's name leaves the manifest; Kubernetes removes it `indexJob.ttlSecondsAfterFinished` after it ends. A
+# second Job meeting a build still running waits for it, then finds the index ready. Argo CD, which renders every
+# revision as 1, runs it as a PostSync hook, recreated at each sync.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "receiptdb.fullname" . | trunc 50 | trimSuffix "-" }}-index-{{ .Release.Revision }}
+  labels: {{- include "receiptdb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: index
+  annotations:
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: {{ .Values.indexJob.ttlSecondsAfterFinished }}
+  {{- with .Values.indexJob.activeDeadlineSeconds }}
+  activeDeadlineSeconds: {{ . }}  # a Job that never finishes is stopped, then removed by its TTL
+  {{- end }}
+  template:
+    metadata:
+      labels: {{- include "receiptdb.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: job
+      {{- with .Values.jobPodAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      restartPolicy: Never
+      {{- with include "receiptdb.podBase" . }}{{- . | nindent 6 }}{{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.migrate.initContainer }}
+      # No longer after the upgrade as a hook: it may start beside the API pods, so it brings the schema to this
+      # release's version first, taking its turn on the migration lock with them (a moment when they have done it).
+      initContainers:
+        - name: migrate
+          {{- include "receiptdb.containerBase" (dict "root" . "job" true) | nindent 10 }}
+          command: [receipt, migrate]
+          resources: {{- toYaml .Values.indexJob.resources | nindent 12 }}
+      {{- end }}
+      containers:
+        - name: index
+          {{- include "receiptdb.containerBase" (dict "root" . "job" true) | nindent 10 }}
+          command: [receipt, index, build, --all-tenants]
+          resources: {{- toYaml .Values.indexJob.resources | nindent 12 }}
+{{- end }}

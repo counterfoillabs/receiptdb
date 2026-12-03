@@ -1,0 +1,161 @@
+{
+  "env": {
+    "machine": "x86_64 Linux",
+    "postgres": "17.11 (Debian 17.11-1.pgdg12+2)",
+    "pgvector": "0.8.6",
+    "shared_buffers": "128MB",
+    "dim": 384,
+    "data": "clustered"
+  },
+  "ingest": {
+    "chunks": 2000,
+    "seconds": 13.59,
+    "chunks_per_s": 147.2,
+    "ms_per_chunk": 6.79
+  },
+  "ingest_batch": {
+    "chunks": 20000,
+    "batch": 1000,
+    "seconds": 6.82,
+    "chunks_per_s": 2930.6,
+    "ms_per_chunk": 0.341
+  },
+  "search": {
+    "10000": {
+      "bulk_load_s": 1.8,
+      "raw pgvector (no ReceiptDB)": {
+        "p50_ms": 2.94,
+        "p95_ms": 4.07
+      },
+      "ReceiptDB, default policy": {
+        "p50_ms": 36.93,
+        "p95_ms": 46.4
+      },
+      "ReceiptDB, commercial + min_trust=verified": {
+        "p50_ms": 43.68,
+        "p95_ms": 48.98
+      },
+      "index_build_s": 1.0,
+      "ANN ef_search=40, default policy": {
+        "p50_ms": 2.83,
+        "p95_ms": 3.04,
+        "recall@10": 1.0,
+        "min_results": 10
+      },
+      "ANN ef_search=40, commercial + min_trust=verified": {
+        "p50_ms": 2.8,
+        "p95_ms": 4.8,
+        "recall@10": 0.992,
+        "min_results": 10
+      },
+      "ANN ef_search=100, default policy": {
+        "p50_ms": 3.13,
+        "p95_ms": 5.36,
+        "recall@10": 1.0,
+        "min_results": 10
+      },
+      "ANN ef_search=100, commercial + min_trust=verified": {
+        "p50_ms": 3.04,
+        "p95_ms": 3.24,
+        "recall@10": 0.998,
+        "min_results": 10
+      },
+      "ANN ef_search=400, default policy": {
+        "p50_ms": 4.41,
+        "p95_ms": 4.66,
+        "recall@10": 1.0,
+        "min_results": 10
+      },
+      "ANN ef_search=400, commercial + min_trust=verified": {
+        "p50_ms": 4.37,
+        "p95_ms": 4.59,
+        "recall@10": 1.0,
+        "min_results": 10
+      }
+    },
+    "100000": {
+      "bulk_load_s": 16.4,
+      "raw pgvector (no ReceiptDB)": {
+        "p50_ms": 26.33,
+        "p95_ms": 32.01
+      },
+      "ReceiptDB, default policy": {
+        "p50_ms": 309.9,
+        "p95_ms": 328.62
+      },
+      "ReceiptDB, commercial + min_trust=verified": {
+        "p50_ms": 316.2,
+        "p95_ms": 339.96
+      },
+      "index_build_s": 24.3,
+      "ANN ef_search=40, default policy": {
+        "p50_ms": 3.88,
+        "p95_ms": 6.17,
+        "recall@10": 0.998,
+        "min_results": 10
+      },
+      "ANN ef_search=40, commercial + min_trust=verified": {
+        "p50_ms": 2.89,
+        "p95_ms": 3.2,
+        "recall@10": 0.994,
+        "min_results": 10
+      },
+      "ANN ef_search=100, default policy": {
+        "p50_ms": 3.17,
+        "p95_ms": 3.86,
+        "recall@10": 0.998,
+        "min_results": 10
+      },
+      "ANN ef_search=100, commercial + min_trust=verified": {
+        "p50_ms": 2.99,
+        "p95_ms": 3.39,
+        "recall@10": 0.994,
+        "min_results": 10
+      },
+      "ANN ef_search=400, default policy": {
+        "p50_ms": 6.39,
+        "p95_ms": 7.52,
+        "recall@10": 0.998,
+        "min_results": 10
+      },
+      "ANN ef_search=400, commercial + min_trust=verified": {
+        "p50_ms": 6.46,
+        "p95_ms": 11.6,
+        "recall@10": 0.994,
+        "min_results": 10
+      }
+    }
+  },
+  "retract": {
+    "22 descendants": {
+      "dry_run_ms": 6.2,
+      "retract_ms": 4.8,
+      "by_kind": {
+        "source": 1,
+        "chunk": 10,
+        "embedding": 10,
+        "answer": 1
+      }
+    },
+    "211 descendants": {
+      "dry_run_ms": 27.4,
+      "retract_ms": 14.6,
+      "by_kind": {
+        "source": 1,
+        "chunk": 100,
+        "embedding": 100,
+        "answer": 10
+      }
+    },
+    "2101 descendants": {
+      "dry_run_ms": 99.0,
+      "retract_ms": 132.0,
+      "by_kind": {
+        "source": 1,
+        "chunk": 1000,
+        "embedding": 1000,
+        "answer": 100
+      }
+    }
+  }
+}

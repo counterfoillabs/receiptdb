@@ -1,0 +1,5 @@
+# Accepted Trivy findings (roadmap M5-04 piece 3; scripts/scan-trivy.sh). Trivy's YAML format: each entry its id,
+# a statement (the reason, who accepted it, when) and an expired_at at most 90 days on, after which Trivy applies it no
+# more and tests/test_security_ignores.py fails until it is reviewed. None today: neither image has a High or Critical
+# with a fix (2026-10-26: 44 unfixed Highs each, all the base image's Debian packages, reported, not failed).
+vulnerabilities: []

@@ -1,0 +1,11 @@
+{
+  "fan-out 5,000,000": {
+    "descendants": 10000000,
+    "load_s": 700.7,
+    "list newest 50 of the document's 10,000,001 records_ms": 0.87,
+    "impact_preview_s": 56.85,
+    "relabel_s": 1330.77,
+    "retract, dry run_s": 562.17,
+    "retract_s": 564.48
+  }
+}

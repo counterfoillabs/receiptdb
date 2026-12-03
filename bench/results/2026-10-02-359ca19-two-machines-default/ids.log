@@ -1,0 +1,3 @@
+{'kind': 'bigint', 'insert_s': 4.03, 'wal_mb': 125.2, 'pkey_mb': 44.9}
+{'kind': 'ordered_hex', 'insert_s': 5.42, 'wal_mb': 257.8, 'pkey_mb': 193.4}
+{'kind': 'random_hex', 'insert_s': 9.33, 'wal_mb': 396.9, 'pkey_mb': 249.1}

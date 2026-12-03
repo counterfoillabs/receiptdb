@@ -1,0 +1,149 @@
+name: Property tests (thorough)
+
+# The lifecycle property test at 1,000 random programs every night (roadmap M2-06); CI runs it at 100.
+# Each night draws new programs; a failure prints the shrunk program and the seed to reproduce it with
+# `HYPOTHESIS_PROFILE=thorough python -m pytest tests/test_properties.py --hypothesis-seed=<seed>`.
+# Then the 0.5 gate's pairwise concurrency sweep (roadmap M3-27): every pair of 17 lifecycle operations run at once,
+# the invariants checked after each (153 cases, about a minute). A scheduled run that fails opens an issue, or
+# comments on the one already open, with a link to the run.
+# Then the personal-data detector against the real model (roadmap M4-16, ADR-0032): Presidio and en_core_web_lg are
+# installed here only (600 MB), and the fixture corpus's thirty documents must come out as tests/fixtures/pii_corpus.json
+# says; the pull-request legs run the detector against a fake.
+# The `timing` job repeats the tests marked `timing` (a clock, a background thread, a pooler's lock release) ten times in each
+# pooler mode, so a test that passes nine runs in ten fails here instead of on a pull request (M4-22, PA-3).
+on:
+  schedule:
+    - cron: "41 2 * * *"  # nightly (decision 82)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  timing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        pooler: [session, transaction]
+    env:
+      RECEIPTDB_POOLER: ${{ matrix.pooler }}
+      RECEIPTDB_DIRECT_DSN: postgresql://receipt:receipt@localhost:54329/receipt
+      RECEIPTDB_TEST_PGBOUNCER_TRANSACTION_DSN: postgresql://receipt:receipt@localhost:24330/receipt
+      RECEIPTDB_TEST_PGBOUNCER_SESSION_DSN: postgresql://receipt:receipt@localhost:24331/receipt
+      RECEIPTDB_TEST_COLLECTOR_DIR: /tmp/collector
+      RECEIPTDB_TEST_HEC_URL: http://localhost:24388
+      RECEIPTDB_TEST_OTLP_URL: http://localhost:24318
+      RECEIPTDB_TEST_SYSLOG_URL: tcp://localhost:24514
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env: { POSTGRES_USER: receipt, POSTGRES_PASSWORD: receipt, POSTGRES_DB: receipt }
+        ports: ["54329:5432"]
+        options: --health-cmd "pg_isready -U receipt -d receipt" --health-interval 2s --health-timeout 3s --health-retries 30 --shm-size 1g
+      pgbouncer:
+        image: edoburu/pgbouncer:v1.24.1-p1
+        env: { DB_HOST: postgres, DB_USER: receipt, DB_PASSWORD: receipt, DB_NAME: receipt, AUTH_TYPE: scram-sha-256, POOL_MODE: transaction, DEFAULT_POOL_SIZE: "4", MAX_CLIENT_CONN: "200", IGNORE_STARTUP_PARAMETERS: extra_float_digits }
+        ports: ["24330:5432"]
+      pgbouncer-session:
+        image: edoburu/pgbouncer:v1.24.1-p1
+        env: { DB_HOST: postgres, DB_USER: receipt, DB_PASSWORD: receipt, DB_NAME: receipt, AUTH_TYPE: scram-sha-256, POOL_MODE: session, MAX_CLIENT_CONN: "200", IGNORE_STARTUP_PARAMETERS: extra_float_digits }
+        ports: ["24331:5432"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - name: Install  # from uv.lock (torch from the CPU index on Linux, G-17), as ci.yml's
+        run: |
+          uv sync --frozen --extra dev --extra server --extra langchain --extra langgraph --extra llamaindex --extra client --extra mcp --extra office --extra otel --group ci
+          python -m playwright install --with-deps chromium  # the explorer test
+      - name: The OpenTelemetry Collector  # the SIEM collector test is marked timing
+        run: |
+          mkdir -p /tmp/collector
+          docker run -d --name collector --user 0:0 -v "$PWD/tests/collector.yaml:/etc/otelcol-contrib/config.yaml:ro" \
+            -v /tmp/collector:/out -p 24388:8088 -p 24318:4318 -p 24514:6514 otel/opentelemetry-collector-contrib:0.161.0
+          for i in $(seq 1 30); do curl -s -o /dev/null http://localhost:24318/v1/logs && break; sleep 1; done
+      - name: Timing tests, ten times in ${{ matrix.pooler }} mode
+        run: |
+          for i in $(seq 1 10); do
+            echo "::group::run $i"
+            python -m pytest -q -m timing tests || { echo "::endgroup::"; echo "run $i failed"; exit 1; }
+            echo "::endgroup::"
+          done
+
+  timing-issue:  # one issue for the night, whichever legs failed (BL-4)
+    needs: timing
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Open or update an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly timing tests failed"
+          n=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          body="The run of $(date -u +%F) failed on ${GITHUB_SHA::7}: $RUN. A test marked timing failed in ten repeats in one pooler mode or both (the legs say which): a test bug (PA-3)."
+          if [ -n "$n" ]; then gh issue comment "$n" --body "$body"; else gh issue create --title "$title" --body "$body"; fi
+
+  properties:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env: { POSTGRES_USER: receipt, POSTGRES_PASSWORD: receipt, POSTGRES_DB: receipt }
+        ports: ["54329:5432"]
+        options: --health-cmd "pg_isready -U receipt -d receipt" --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - name: Install
+        # `server` too: tests/conftest.py installs the response contract (M6-23), which needs pydantic
+        run: uv sync --frozen --extra dev --extra server
+      - name: Property tests, 1,000 programs
+        env: { HYPOTHESIS_PROFILE: thorough }
+        run: python -m pytest -q --timeout=0 tests/test_properties.py --hypothesis-show-statistics
+      - name: Pairwise concurrency sweep, 153 cases
+        if: success() || failure()
+        env: { RECEIPTDB_HUNT: "1" }
+        run: python -m pytest -q --timeout=0 tests/hunt/test_gate_pairs.py
+      - name: The personal-data detector on the fixture corpus, with the real model
+        if: success() || failure()
+        # Presidio from the lock; the spaCy model isn't on PyPI, so its release wheel by URL and SHA-256 (`spacy
+        # download` would resolve it with pip): en_core_web_lg 3.8.0 is the model for the locked spaCy 3.8.
+        env:
+          MODEL: "en-core-web-lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl --hash=sha256:293e9547a655b25499198ab15a525b05b9407a75f10255e405e8c3854329ab63"
+        run: |
+          uv sync --frozen --extra dev --extra server --extra pii
+          echo "$MODEL" > "$RUNNER_TEMP/model.txt" && uv pip install --no-deps --require-hashes -r "$RUNNER_TEMP/model.txt"
+          python -m pytest -q -s tests/test_pii.py -k corpus
+      - name: Open or update an issue
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly property tests or concurrency sweep failed"
+          n=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          body="The run of $(date -u +%F) failed on ${GITHUB_SHA::7}: $RUN. The log has the shrunk program and its seed, the failing pair, or the corpus document the detector read otherwise than the fixture says."
+          if [ -n "$n" ]; then gh issue comment "$n" --body "$body"; else gh issue create --title "$title" --body "$body"; fi

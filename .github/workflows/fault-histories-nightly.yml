@@ -1,0 +1,67 @@
+name: Fault histories (nightly)
+
+# The fault harness's scheduled run (roadmap M5-46 piece 7, `bench/faults/nightly.py`), one job a pooler mode: every
+# deterministic case (each lifecycle operation cut mid-transaction and after COMMIT, every plant's case), a randomized
+# plant run that must be caught, and ten randomized runs of the erasure workload under connection cuts, their seeds
+# drawn from the date, so each night covers new ones. The harness starts its own Postgres and PgBouncers in Docker
+# (`bench/faults/stack.py`). The results directory (each run's history, report, server log and the containers' logs,
+# and `summary.md`) is uploaded whatever the outcome; a scheduled run that fails opens an issue, or comments on the one
+# already open, with the seed to replay. CI's `fault-histories` job runs the deterministic cases and a 20 s randomized run
+# in both modes.
+on:
+  schedule:
+    - cron: "53 3 * * *"  # nightly (decision 82)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  faults:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        pooler: [transaction, session]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - name: Install
+        run: uv sync --frozen --extra dev --extra server
+      - name: The images  # pulled before the run, so its stack starts in seconds
+        run: docker pull -q pgvector/pgvector:0.8.2-pg16 && docker pull -q edoburu/pgbouncer:v1.24.1-p1
+      - name: Fault histories, ${{ matrix.pooler }} pooling
+        run: python -m bench.faults.nightly --pooler ${{ matrix.pooler }} --out "$RUNNER_TEMP/fault-histories" --date "$(date -u +%F)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: fault-histories-${{ matrix.pooler }}
+          path: ${{ runner.temp }}/fault-histories/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  faults-issue:  # one issue for the night, whichever modes failed (as the property tests' timing-issue)
+    needs: faults
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Open or update an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly fault histories failed"
+          n=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          body="The run of $(date -u +%F) failed on ${GITHUB_SHA::7}: $RUN. Each mode's summary (the job's summary page, and summary.md in its fault-histories artifact) names the case not as expected, the plant not caught, or the seed that broke an invariant or had no erasure commit under its cuts, with the command to replay it; the artifact has every run's history, report and logs."
+          if [ -n "$n" ]; then gh issue comment "$n" --body "$body"; else gh issue create --title "$title" --body "$body"; fi

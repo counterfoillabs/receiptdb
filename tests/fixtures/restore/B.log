@@ -1,0 +1,16 @@
+
+PostgreSQL Database directory appears to contain a database; Skipping initialization
+
+2026-11-25 22:47:54.622 UTC [1] LOG:  starting PostgreSQL 17.11 (Debian 17.11-1.pgdg12+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-11-25 22:47:54.622 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-11-25 22:47:54.622 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-11-25 22:47:54.624 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-11-25 22:47:54.628 UTC [29] LOG:  database system was interrupted; last known up at 2026-11-25 22:47:37 UTC
+2026-11-25 22:47:54.686 UTC [29] LOG:  starting backup recovery with redo LSN 0/3000028, checkpoint LSN 0/3000080, on timeline ID 1
+2026-11-25 22:47:54.688 UTC [29] LOG:  redo starts at 0/3000028
+2026-11-25 22:47:54.688 UTC [29] LOG:  completed backup recovery with redo LSN 0/3000028 and end LSN 0/3000120
+2026-11-25 22:47:54.688 UTC [29] LOG:  consistent recovery state reached at 0/3000120
+2026-11-25 22:47:54.688 UTC [29] LOG:  redo done at 0/3000120 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+2026-11-25 22:47:54.703 UTC [27] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-11-25 22:47:54.706 UTC [27] LOG:  checkpoint complete: wrote 3 buffers (0.0%); 0 WAL file(s) added, 0 removed, 1 recycled; write=0.001 s, sync=0.001 s, total=0.003 s; sync files=2, longest=0.001 s, average=0.001 s; distance=16384 kB, estimate=16384 kB; lsn=0/4000028, redo lsn=0/4000028
+2026-11-25 22:47:54.709 UTC [1] LOG:  database system is ready to accept connections

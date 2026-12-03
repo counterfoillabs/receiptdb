@@ -1,0 +1,34 @@
+{
+  "passages": 18891,
+  "articles": 442,
+  "queries": 200,
+  "embed_passages_s (first run only)": 0.5,
+  "ingest_s": 9.5,
+  "index_build_s": 2.4,
+  "results": {
+    "ef_search=40, default": {
+      "p50_ms": 3.14,
+      "p95_ms": 3.71,
+      "recall@10": 0.965,
+      "min_results": 10
+    },
+    "ef_search=40, commercial + verified-only": {
+      "p50_ms": 3.17,
+      "p95_ms": 4.02,
+      "recall@10": 0.924,
+      "min_results": 10
+    },
+    "ef_search=100, default": {
+      "p50_ms": 3.19,
+      "p95_ms": 5.04,
+      "recall@10": 0.989,
+      "min_results": 10
+    },
+    "ef_search=100, commercial + verified-only": {
+      "p50_ms": 3.26,
+      "p95_ms": 4.32,
+      "recall@10": 0.975,
+      "min_results": 10
+    }
+  }
+}

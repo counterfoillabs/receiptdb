@@ -1,0 +1,18 @@
+# bench/run-all.sh's API_POOLER=transaction: docker-compose.yml's `pgbouncer` service (its image, transaction mode) on
+# the database machine for the api steps' server (bench.api_load --pooler-dsn), started after the pass's record of that
+# machine and before the api step, stopped with the pass. Host networking, as the tuned pass's Postgres: it reaches
+# Postgres on RECEIPTDB_BIND_IP (the private address with DB_SSH, else 127.0.0.1) and listens there on 54330.
+#   RECEIPTDB_POOLER_POOL=16 docker compose -f docker-compose.yml -f docker-compose.pooler.yml up -d --no-deps pgbouncer
+services:
+  pgbouncer:
+    network_mode: host
+    ports: !reset []
+    environment:
+      DB_HOST: ${RECEIPTDB_BIND_IP:-127.0.0.1}
+      DB_PORT: "54329"
+      LISTEN_ADDR: ${RECEIPTDB_BIND_IP:-127.0.0.1}
+      LISTEN_PORT: "54330"
+      DEFAULT_POOL_SIZE: ${RECEIPTDB_POOLER_POOL:?set RECEIPTDB_POOLER_POOL to the server connections PgBouncer keeps}
+      MAX_CLIENT_CONN: "1000"   # the API's processes times RECEIPTDB_POOL_SIZE: 40 x 10 and room
+      ADMIN_USERS: receipt      # SHOW STATS and the pool mode, which bench.api_load reads before and after each sample
+      STATS_USERS: receipt

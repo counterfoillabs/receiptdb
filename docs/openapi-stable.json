@@ -1,0 +1,6568 @@
+{
+  "components": {
+    "schemas": {
+      "AlreadyErasedOut": {
+        "description": "The earlier erasure an erasure that found nothing left points at, from its erase event.",
+        "properties": {
+          "by_kind": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Those records by kind",
+            "title": "By Kind",
+            "type": "object"
+          },
+          "certificate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its certificate's ID; absent for an erasure that recorded none",
+            "title": "Certificate"
+          },
+          "count": {
+            "description": "How many records it erased",
+            "title": "Count",
+            "type": "integer"
+          },
+          "erased_at": {
+            "description": "When its event was logged",
+            "title": "Erased At",
+            "type": "string"
+          },
+          "event": {
+            "description": "The earlier erasure's event ID in the change feed (`GET /v1/events`)",
+            "title": "Event",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event",
+          "erased_at",
+          "count",
+          "by_kind"
+        ],
+        "title": "AlreadyErasedOut",
+        "type": "object"
+      },
+      "AnnIndexIn": {
+        "properties": {
+          "dim": {
+            "anyOf": [
+              {
+                "maximum": 2000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dim"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An embedding model (default: the active one).",
+            "title": "Model"
+          }
+        },
+        "title": "AnnIndexIn",
+        "type": "object"
+      },
+      "AnnIndexOut": {
+        "additionalProperties": true,
+        "properties": {
+          "building": {
+            "default": false,
+            "description": "A build holds the model's build lock: with `state` `ready`, a rebuild (or the clearing of what an interrupted one left) is under way",
+            "title": "Building",
+            "type": "boolean"
+          },
+          "dim": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dim"
+          },
+          "leftover": {
+            "default": false,
+            "description": "An interrupted rebuild left an index beside the model's and no build holds the lock yet: the build this route starts finishes or clears it",
+            "title": "Leftover",
+            "type": "boolean"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "needed": {
+            "title": "Needed",
+            "type": "boolean"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "threshold": {
+            "title": "Threshold",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "state",
+          "model",
+          "needed",
+          "threshold"
+        ],
+        "title": "AnnIndexOut",
+        "type": "object"
+      },
+      "AnswerIn": {
+        "properties": {
+          "answer": {
+            "maxLength": 250000,
+            "title": "Answer",
+            "type": "string"
+          },
+          "asked_by": {
+            "default": "user",
+            "title": "Asked By",
+            "type": "string"
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the inputs were sent to produce the answer (e.g. 'anthropic:eu'); recorded, and flagged if their egress labels forbid it.",
+            "title": "Destination"
+          },
+          "inputs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "principals": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whom the answer was given to, e.g. ['user:alice', 'group:eng'], when a backend records it for its users: with ReceiptDB Enterprise's live recheck at the source, the inputs are rechecked for them. Ignored for a key or user with principals of its own.",
+            "title": "Principals"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "transform": {
+            "title": "Transform",
+            "type": "string"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "As `principals`, a user resolved from the directory (Enterprise).",
+            "title": "User"
+          }
+        },
+        "required": [
+          "question",
+          "answer",
+          "inputs",
+          "transform"
+        ],
+        "title": "AnswerIn",
+        "type": "object"
+      },
+      "AnswerLabels": {
+        "additionalProperties": true,
+        "description": "An audited answer's labels, as its audit trail recorded them: the keys every answer carries, the rest when set.",
+        "properties": {
+          "ai_generated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Generated"
+          },
+          "egress": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where its content may be sent: every clause of one list, any destination in it",
+            "title": "Egress"
+          },
+          "license": {
+            "title": "License",
+            "type": "string"
+          },
+          "origins": {
+            "description": "The sources it derives from",
+            "items": {
+              "type": "string"
+            },
+            "title": "Origins",
+            "type": "array"
+          },
+          "pii": {
+            "title": "Pii",
+            "type": "boolean"
+          },
+          "readers": {
+            "description": "Who may read it: every group of one list, any list",
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Readers",
+            "type": "array"
+          },
+          "trust": {
+            "title": "Trust",
+            "type": "string"
+          },
+          "unknown_provenance": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unknown Provenance"
+          },
+          "valid_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid From"
+          },
+          "valid_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid To"
+          }
+        },
+        "required": [
+          "trust",
+          "license",
+          "pii",
+          "origins",
+          "readers"
+        ],
+        "title": "AnswerLabels",
+        "type": "object"
+      },
+      "AuditAnswer": {
+        "additionalProperties": true,
+        "description": "One answer's audit record. An erased answer is listed too, as a tombstone: its ID, times, status (`erased`) and\nlineage IDs, its content (`question`, `answer`, `asked_by`) null; its erasure certificate is its record.",
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the answer is erased",
+            "title": "Answer"
+          },
+          "answer_id": {
+            "title": "Answer Id",
+            "type": "string"
+          },
+          "answered_at": {
+            "title": "Answered At",
+            "type": "string"
+          },
+          "approval": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval"
+          },
+          "asked_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the answer is erased",
+            "title": "Asked By"
+          },
+          "destination": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination"
+          },
+          "egress_violation": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Egress Violation"
+          },
+          "grounding": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grounding"
+          },
+          "inputs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/AnswerLabels"
+          },
+          "produced_by": {
+            "title": "Produced By",
+            "type": "string"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the answer is erased",
+            "title": "Question"
+          },
+          "recheck": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recheck"
+          },
+          "sources": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "status_changed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Changed At"
+          },
+          "status_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Reason"
+          },
+          "transforms": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Transforms",
+            "type": "array"
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the answer's sealed content can't be shown now (`question` and `answer` are then null); absent when it can",
+            "title": "Unavailable"
+          }
+        },
+        "required": [
+          "answer_id",
+          "question",
+          "answer",
+          "asked_by",
+          "answered_at",
+          "produced_by",
+          "status",
+          "status_changed_at",
+          "status_reason",
+          "labels",
+          "sources",
+          "inputs",
+          "transforms",
+          "grounding",
+          "approval",
+          "destination",
+          "egress_violation",
+          "recheck"
+        ],
+        "title": "AuditAnswer",
+        "type": "object"
+      },
+      "AuditAnswersOut": {
+        "additionalProperties": true,
+        "properties": {
+          "answers": {
+            "items": {
+              "$ref": "#/components/schemas/AuditAnswer"
+            },
+            "title": "Answers",
+            "type": "array"
+          },
+          "next_after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next After"
+          }
+        },
+        "required": [
+          "answers",
+          "next_after"
+        ],
+        "title": "AuditAnswersOut",
+        "type": "object"
+      },
+      "BatchIn": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RecordIn"
+            },
+            "maxItems": 1000,
+            "title": "Items",
+            "type": "array"
+          },
+          "restore": {
+            "default": false,
+            "title": "Restore",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "BatchIn",
+        "type": "object"
+      },
+      "CertificateBody": {
+        "description": "An erasure certificate. `answers` and `held` are lists in the operator's form; in the data\nsubject's form `answers` is {count, answered_at} and nothing names a third party.",
+        "properties": {
+          "already_erased": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlreadyErasedOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When this erasure found nothing left because an earlier one erased it: that erasure, from its erase event (for example a retry after a 503 whose erasure had committed); absent otherwise"
+          },
+          "answers": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            ],
+            "title": "Answers"
+          },
+          "committed": {
+            "title": "Committed",
+            "type": "boolean"
+          },
+          "compacted": {
+            "title": "Compacted",
+            "type": "boolean"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Records this erasure erased, by kind",
+            "title": "Counts",
+            "type": "object"
+          },
+          "digest": {
+            "description": "SHA-256 of the certificate's other contents, to check a copy later",
+            "title": "Digest",
+            "type": "string"
+          },
+          "erased_at": {
+            "title": "Erased At",
+            "type": "string"
+          },
+          "erased_before": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `records` an earlier erasure erased (a completion of a held-back erasure; absent otherwise)",
+            "title": "Erased Before"
+          },
+          "for_subject": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "For Subject"
+          },
+          "held": {
+            "description": "Records kept by a legal hold or a retention requirement, and why",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Held",
+            "type": "array"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The certificate's ID (a UUID), the same in both forms and in the erase event; absent when the erasure recorded none",
+            "title": "Id"
+          },
+          "ledger": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertificateLedgerOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ledger that erased, inside the digest: a replay after a restore refuses the certificate in another one; absent from a certificate an earlier server issued"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "records": {
+            "description": "Each erased record's id and kind; a completion of a held-back erasure also lists those an earlier erasure erased first",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "scope": {
+            "additionalProperties": true,
+            "description": "What was erased: subject_hash, dsr_request, key_destroyed (Enterprise)",
+            "title": "Scope",
+            "type": "object"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the erasure took, measured by the server around its transaction; in the operator's form only, inside the digest",
+            "title": "Seconds"
+          },
+          "signature": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Ed25519 over the canonical JSON (Enterprise)",
+            "title": "Signature"
+          }
+        },
+        "required": [
+          "erased_at",
+          "reason",
+          "scope",
+          "committed",
+          "compacted",
+          "counts",
+          "records",
+          "answers",
+          "held",
+          "digest"
+        ],
+        "title": "CertificateBody",
+        "type": "object"
+      },
+      "CertificateLedgerOut": {
+        "description": "The ledger an erasure certificate was issued in, which `receipt erase --replay` checks before anything else.",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its ID, a random UUID that a backup and a restore keep",
+            "title": "Id"
+          },
+          "schema": {
+            "description": "Its schema (a tenant's, with Enterprise)",
+            "title": "Schema",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema"
+        ],
+        "title": "CertificateLedgerOut",
+        "type": "object"
+      },
+      "DeriveManyOut": {
+        "additionalProperties": true,
+        "properties": {
+          "held": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Held"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "title": "DeriveManyOut",
+        "type": "object"
+      },
+      "DeriveOut": {
+        "additionalProperties": true,
+        "properties": {
+          "held": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The documents a scanner holds among those written for",
+            "title": "Held"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "DeriveOut",
+        "type": "object"
+      },
+      "Descendant": {
+        "additionalProperties": true,
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "depth": {
+            "title": "Depth",
+            "type": "integer"
+          },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/Labels"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          },
+          "payload": {
+            "title": "Payload",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "status_changed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Changed At"
+          },
+          "status_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Reason"
+          },
+          "transform": {
+            "title": "Transform",
+            "type": "string"
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the record's sealed content can't be shown now (`payload` is then empty); absent when it can",
+            "title": "Unavailable"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "created_at",
+          "uri",
+          "payload",
+          "transform",
+          "labels",
+          "meta",
+          "status_changed_at",
+          "status_reason",
+          "embedding_model",
+          "depth"
+        ],
+        "title": "Descendant",
+        "type": "object"
+      },
+      "DescendantsPage": {
+        "additionalProperties": true,
+        "properties": {
+          "next_after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next After"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/Descendant"
+            },
+            "title": "Records",
+            "type": "array"
+          }
+        },
+        "required": [
+          "records",
+          "next_after"
+        ],
+        "title": "DescendantsPage",
+        "type": "object"
+      },
+      "DsrAccessIn": {
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last record ID of the previous page",
+            "title": "After"
+          },
+          "limit": {
+            "default": 500,
+            "description": "Records per page",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "subject": {
+            "description": "Data-subject identifier, e.g. 'person:alice@example.com'",
+            "minLength": 1,
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject"
+        ],
+        "title": "DsrAccessIn",
+        "type": "object"
+      },
+      "DsrDeferredOut": {
+        "description": "Everything that names the subject is held already: what keeps it. Nothing was erased or logged.",
+        "properties": {
+          "deferred": {
+            "default": true,
+            "title": "Deferred",
+            "type": "boolean"
+          },
+          "due": {
+            "description": "Records nothing keeps any more: the next `receipt retention` run erases them",
+            "title": "Due",
+            "type": "integer"
+          },
+          "holds": {
+            "description": "The unreleased legal holds keeping them: id, matter",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Holds",
+            "type": "array"
+          },
+          "records": {
+            "description": "Records still held",
+            "title": "Records",
+            "type": "integer"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "retention": {
+            "description": "The retention requirements keeping them: id, authority, and the latest date one keeps a record until",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Retention",
+            "type": "array"
+          },
+          "subject_hash": {
+            "description": "The subject's keyed hash, as erasure certificates name them",
+            "title": "Subject Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject_hash",
+          "records",
+          "holds",
+          "retention",
+          "due"
+        ],
+        "title": "DsrDeferredOut",
+        "type": "object"
+      },
+      "DsrErasureIn": {
+        "properties": {
+          "reason": {
+            "description": "Why, kept in the audit log for good: it may not name anyone",
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The DSR platform's request ID, kept in both forms of the certificate",
+            "title": "Request Id"
+          },
+          "subject": {
+            "description": "Data-subject identifier, e.g. 'person:alice@example.com'",
+            "minLength": 1,
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject",
+          "reason"
+        ],
+        "title": "DsrErasureIn",
+        "type": "object"
+      },
+      "DsrPendingOut": {
+        "additionalProperties": true,
+        "properties": {
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/PendingRequest"
+            },
+            "title": "Requests",
+            "type": "array"
+          }
+        },
+        "required": [
+          "requests"
+        ],
+        "title": "DsrPendingOut",
+        "type": "object"
+      },
+      "EmbeddingsIn": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/VectorIn"
+            },
+            "maxItems": 1000,
+            "title": "Items",
+            "type": "array"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "items"
+        ],
+        "title": "EmbeddingsIn",
+        "type": "object"
+      },
+      "EraseIn": {
+        "additionalProperties": false,
+        "properties": {
+          "compact": {
+            "default": false,
+            "title": "Compact",
+            "type": "boolean"
+          },
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "promote_candidates": {
+            "default": false,
+            "description": "With subject: first promote the subject's proposed candidates (personal data a detector found), in the erasure's transaction",
+            "title": "Promote Candidates",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Data-subject identifier, e.g. 'person:alice@example.com'",
+            "title": "Subject"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "EraseIn",
+        "type": "object"
+      },
+      "ErasureCertificateOut": {
+        "properties": {
+          "already_erased": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlreadyErasedOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When this erasure found nothing left because an earlier one erased it: that erasure, from its erase event (for example a retry after a 503 whose erasure had committed); absent otherwise"
+          },
+          "answers": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            ],
+            "title": "Answers"
+          },
+          "committed": {
+            "title": "Committed",
+            "type": "boolean"
+          },
+          "compacted": {
+            "title": "Compacted",
+            "type": "boolean"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Records this erasure erased, by kind",
+            "title": "Counts",
+            "type": "object"
+          },
+          "digest": {
+            "description": "SHA-256 of the certificate's other contents, to check a copy later",
+            "title": "Digest",
+            "type": "string"
+          },
+          "erased_at": {
+            "title": "Erased At",
+            "type": "string"
+          },
+          "erased_before": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `records` an earlier erasure erased (a completion of a held-back erasure; absent otherwise)",
+            "title": "Erased Before"
+          },
+          "for_subject": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "For Subject"
+          },
+          "held": {
+            "description": "Records kept by a legal hold or a retention requirement, and why",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Held",
+            "type": "array"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The certificate's ID (a UUID), the same in both forms and in the erase event; absent when the erasure recorded none",
+            "title": "Id"
+          },
+          "ledger": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertificateLedgerOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ledger that erased, inside the digest: a replay after a restore refuses the certificate in another one; absent from a certificate an earlier server issued"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "records": {
+            "description": "Each erased record's id and kind; a completion of a held-back erasure also lists those an earlier erasure erased first",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "scope": {
+            "additionalProperties": true,
+            "description": "What was erased: subject_hash, dsr_request, key_destroyed (Enterprise)",
+            "title": "Scope",
+            "type": "object"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the erasure took, measured by the server around its transaction; in the operator's form only, inside the digest",
+            "title": "Seconds"
+          },
+          "signature": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Ed25519 over the canonical JSON (Enterprise)",
+            "title": "Signature"
+          },
+          "subject_certificate": {
+            "$ref": "#/components/schemas/CertificateBody",
+            "description": "The data subject's form, to hand to them"
+          }
+        },
+        "required": [
+          "erased_at",
+          "reason",
+          "scope",
+          "committed",
+          "compacted",
+          "counts",
+          "records",
+          "answers",
+          "held",
+          "digest",
+          "subject_certificate"
+        ],
+        "title": "ErasureCertificateOut",
+        "type": "object"
+      },
+      "ErrorOut": {
+        "description": "Why a request was refused: `error` names the kind when the ledger refused it.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "ErrorOut",
+        "type": "object"
+      },
+      "Event": {
+        "additionalProperties": true,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "detail": {
+            "additionalProperties": true,
+            "title": "Detail",
+            "type": "object"
+          },
+          "id": {
+            "description": "The event's ID: a 64-bit integer, never reused, with gaps",
+            "format": "int64",
+            "title": "Id",
+            "type": "integer"
+          },
+          "op": {
+            "title": "Op",
+            "type": "string"
+          },
+          "record_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Id"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "op",
+          "record_id",
+          "detail"
+        ],
+        "title": "Event",
+        "type": "object"
+      },
+      "EventsOut": {
+        "additionalProperties": true,
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "next_after": {
+            "description": "The `after` of the next page: the last event's ID, or the request's `after` when none came",
+            "format": "int64",
+            "title": "Next After",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "events",
+          "next_after"
+        ],
+        "title": "EventsOut",
+        "type": "object"
+      },
+      "ExplainOut": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "tree": {
+            "title": "Tree",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "tree"
+        ],
+        "title": "ExplainOut",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HealthOut": {
+        "additionalProperties": true,
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "version"
+        ],
+        "title": "HealthOut",
+        "type": "object"
+      },
+      "HistoryEntry": {
+        "additionalProperties": true,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "from": {
+            "title": "From",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "from",
+          "to",
+          "reason"
+        ],
+        "title": "HistoryEntry",
+        "type": "object"
+      },
+      "HistoryOut": {
+        "additionalProperties": true,
+        "properties": {
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryEntry"
+            },
+            "title": "History",
+            "type": "array"
+          }
+        },
+        "required": [
+          "history"
+        ],
+        "title": "HistoryOut",
+        "type": "object"
+      },
+      "Hit": {
+        "additionalProperties": true,
+        "properties": {
+          "distance": {
+            "title": "Distance",
+            "type": "number"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/Labels"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          },
+          "payload": {
+            "title": "Payload",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "payload",
+          "labels",
+          "meta",
+          "distance"
+        ],
+        "title": "Hit",
+        "type": "object"
+      },
+      "Hold": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "matter": {
+            "title": "Matter",
+            "type": "string"
+          },
+          "placed_at": {
+            "title": "Placed At",
+            "type": "string"
+          },
+          "placed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Placed By"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "records": {
+            "title": "Records",
+            "type": "integer"
+          },
+          "release_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Reason"
+          },
+          "released_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Released At"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "required": [
+          "id",
+          "matter",
+          "reason",
+          "placed_at",
+          "placed_by",
+          "records",
+          "subject",
+          "uri",
+          "released_at",
+          "release_reason"
+        ],
+        "title": "Hold",
+        "type": "object"
+      },
+      "HoldIn": {
+        "properties": {
+          "matter": {
+            "description": "The case or inquiry, e.g. 'Doe v. Acme'",
+            "minLength": 1,
+            "title": "Matter",
+            "type": "string"
+          },
+          "placed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Placed By"
+          },
+          "reason": {
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Data-subject identifier, e.g. 'person:alice@example.com'",
+            "title": "Subject"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "required": [
+          "matter",
+          "reason"
+        ],
+        "title": "HoldIn",
+        "type": "object"
+      },
+      "HoldReleaseIn": {
+        "properties": {
+          "reason": {
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "released_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Released By"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "HoldReleaseIn",
+        "type": "object"
+      },
+      "HoldsOut": {
+        "additionalProperties": true,
+        "properties": {
+          "holds": {
+            "items": {
+              "$ref": "#/components/schemas/Hold"
+            },
+            "title": "Holds",
+            "type": "array"
+          }
+        },
+        "required": [
+          "holds"
+        ],
+        "title": "HoldsOut",
+        "type": "object"
+      },
+      "Impact": {
+        "additionalProperties": true,
+        "description": "What a lifecycle operation reached (retract, supersede, quarantine, release, relabel), or would with a dry run.",
+        "properties": {
+          "by_kind": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Records reached, by kind",
+            "title": "By Kind",
+            "type": "object"
+          },
+          "committed": {
+            "title": "Committed",
+            "type": "boolean"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "op": {
+            "title": "Op",
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/RecordRef"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "records_truncated": {
+            "title": "Records Truncated",
+            "type": "boolean"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the operation took, measured by the server around its transaction (a dry run's too); null when nothing was measured",
+            "title": "Seconds"
+          }
+        },
+        "required": [
+          "op",
+          "committed",
+          "count",
+          "by_kind",
+          "records",
+          "records_truncated",
+          "seconds"
+        ],
+        "title": "Impact",
+        "type": "object"
+      },
+      "Labels": {
+        "additionalProperties": true,
+        "description": "A record's labels, inherited from its inputs, as a record and a search hit carry them: every key.",
+        "properties": {
+          "ai_generated": {
+            "title": "Ai Generated",
+            "type": "boolean"
+          },
+          "egress": {
+            "description": "Where its content may be sent: every clause of one list, any destination in it",
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Egress",
+            "type": "array"
+          },
+          "license": {
+            "title": "License",
+            "type": "string"
+          },
+          "origins": {
+            "description": "The sources it derives from",
+            "items": {
+              "type": "string"
+            },
+            "title": "Origins",
+            "type": "array"
+          },
+          "pii": {
+            "title": "Pii",
+            "type": "boolean"
+          },
+          "readers": {
+            "description": "Who may read it: every group of one list, any list",
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Readers",
+            "type": "array"
+          },
+          "trust": {
+            "title": "Trust",
+            "type": "string"
+          },
+          "unknown_provenance": {
+            "title": "Unknown Provenance",
+            "type": "boolean"
+          },
+          "valid_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid From"
+          },
+          "valid_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid To"
+          }
+        },
+        "required": [
+          "trust",
+          "license",
+          "pii",
+          "origins",
+          "readers",
+          "ai_generated",
+          "unknown_provenance",
+          "egress",
+          "valid_from",
+          "valid_to"
+        ],
+        "title": "Labels",
+        "type": "object"
+      },
+      "LineageOut": {
+        "additionalProperties": true,
+        "properties": {
+          "nodes": {
+            "additionalProperties": true,
+            "title": "Nodes",
+            "type": "object"
+          },
+          "parents": {
+            "additionalProperties": true,
+            "title": "Parents",
+            "type": "object"
+          },
+          "principal_names": {
+            "additionalProperties": true,
+            "title": "Principal Names",
+            "type": "object"
+          },
+          "root": {
+            "title": "Root",
+            "type": "string"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "root",
+          "nodes",
+          "parents",
+          "principal_names",
+          "truncated"
+        ],
+        "title": "LineageOut",
+        "type": "object"
+      },
+      "PartsIn": {
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Current",
+            "type": "array"
+          },
+          "doc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doc"
+          },
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "new": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "title": "PartsIn",
+        "type": "object"
+      },
+      "PendingRequest": {
+        "additionalProperties": true,
+        "properties": {
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "deferred_at": {
+            "title": "Deferred At",
+            "type": "string"
+          },
+          "due": {
+            "title": "Due",
+            "type": "integer"
+          },
+          "erasures": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Erasures",
+            "type": "array"
+          },
+          "holds": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Holds",
+            "type": "array"
+          },
+          "notified_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notified At"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
+          },
+          "records": {
+            "title": "Records",
+            "type": "integer"
+          },
+          "reported_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported At"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "retention": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Retention",
+            "type": "array"
+          },
+          "subject_hash": {
+            "title": "Subject Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "subject_hash",
+          "deferred_at",
+          "due",
+          "records",
+          "completed_at",
+          "holds",
+          "retention",
+          "erasures",
+          "platform",
+          "notified_at",
+          "reported_at"
+        ],
+        "title": "PendingRequest",
+        "type": "object"
+      },
+      "PolicyIn": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_ai_generated": {
+            "default": true,
+            "title": "Allow Ai Generated",
+            "type": "boolean"
+          },
+          "allow_pii": {
+            "default": true,
+            "title": "Allow Pii",
+            "type": "boolean"
+          },
+          "allow_unknown_provenance": {
+            "default": true,
+            "description": "False: leave out content whose origin nothing vouches for (the unknown-provenance label).",
+            "title": "Allow Unknown Provenance",
+            "type": "boolean"
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only content valid at this moment (default: now, by the database's clock, which every status time also uses).",
+            "title": "As Of"
+          },
+          "bypass_acl": {
+            "default": false,
+            "description": "Skip access checks (administrative use).",
+            "title": "Bypass Acl",
+            "type": "boolean"
+          },
+          "commercial_use": {
+            "default": false,
+            "title": "Commercial Use",
+            "type": "boolean"
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the results will be sent, e.g. 'anthropic' or 'anthropic:eu' (the model that reads them), or 'local'. Only content whose egress labels allow it is returned.",
+            "title": "Destination"
+          },
+          "include_expired": {
+            "default": false,
+            "title": "Include Expired",
+            "type": "boolean"
+          },
+          "kinds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kinds"
+          },
+          "min_trust": {
+            "default": "untrusted",
+            "enum": [
+              "untrusted",
+              "low",
+              "medium",
+              "verified"
+            ],
+            "title": "Min Trust",
+            "type": "string"
+          },
+          "point_in_time": {
+            "default": false,
+            "description": "Replay: with as_of, each record's status as it was then, and nothing created after it (for disputes and regulators).",
+            "title": "Point In Time",
+            "type": "boolean"
+          },
+          "principals": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who is asking, e.g. ['user:alice', 'group:eng']. Omitted: only records readable by everyone.",
+            "title": "Principals"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Resolve principals for this user from the directory (ReceiptDB Enterprise identity sync). Combined with `principals`.",
+            "title": "User"
+          }
+        },
+        "title": "PolicyIn",
+        "type": "object"
+      },
+      "PutEmbeddingsOut": {
+        "additionalProperties": true,
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "title": "PutEmbeddingsOut",
+        "type": "object"
+      },
+      "PutSourceOut": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "status_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Reason"
+          },
+          "unanalysed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "True when no scanner could read it",
+            "title": "Unanalysed"
+          },
+          "verdicts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Verdict"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why, when a scanner held it",
+            "title": "Verdicts"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "status_reason"
+        ],
+        "title": "PutSourceOut",
+        "type": "object"
+      },
+      "PutSourcesOut": {
+        "additionalProperties": true,
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SourceResult"
+            },
+            "title": "Results",
+            "type": "array"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "title": "PutSourcesOut",
+        "type": "object"
+      },
+      "QuarantineIn": {
+        "additionalProperties": false,
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "uri": {
+            "title": "Uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri",
+          "reason"
+        ],
+        "title": "QuarantineIn",
+        "type": "object"
+      },
+      "ReadyOut": {
+        "additionalProperties": true,
+        "properties": {
+          "ann_index": {
+            "additionalProperties": true,
+            "description": "The default schema's search index: state, needed and building (a build or a rebuild under way); when ready, its parameters, the search breadth in effect and `outgrown` (the corpus has outgrown the graph: `receipt index build --rebuild`)",
+            "title": "Ann Index",
+            "type": "object"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "schema_version",
+          "ann_index"
+        ],
+        "title": "ReadyOut",
+        "type": "object"
+      },
+      "Record": {
+        "additionalProperties": true,
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/Labels"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          },
+          "payload": {
+            "title": "Payload",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "status_changed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Changed At"
+          },
+          "status_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Reason"
+          },
+          "transform": {
+            "title": "Transform",
+            "type": "string"
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the record's sealed content can't be shown now (`payload` is then empty); absent when it can",
+            "title": "Unavailable"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "created_at",
+          "uri",
+          "payload",
+          "transform",
+          "labels",
+          "meta",
+          "status_changed_at",
+          "status_reason",
+          "embedding_model"
+        ],
+        "title": "Record",
+        "type": "object"
+      },
+      "RecordAnswerOut": {
+        "additionalProperties": true,
+        "properties": {
+          "egress_violation": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Egress Violation"
+          },
+          "grounding": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grounding"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "RecordAnswerOut",
+        "type": "object"
+      },
+      "RecordIn": {
+        "properties": {
+          "inputs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "labels": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Labels"
+          },
+          "meta": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meta"
+          },
+          "payload": {
+            "title": "Payload",
+            "type": "string"
+          },
+          "restore": {
+            "default": false,
+            "title": "Restore",
+            "type": "boolean"
+          },
+          "transform": {
+            "title": "Transform",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "payload",
+          "inputs",
+          "transform"
+        ],
+        "title": "RecordIn",
+        "type": "object"
+      },
+      "RecordOut": {
+        "additionalProperties": true,
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/Labels"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          },
+          "payload": {
+            "title": "Payload",
+            "type": "string"
+          },
+          "replaced_by": {
+            "description": "What took its place, if it was superseded",
+            "items": {
+              "type": "string"
+            },
+            "title": "Replaced By",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "status_changed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Changed At"
+          },
+          "status_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Reason"
+          },
+          "transform": {
+            "title": "Transform",
+            "type": "string"
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the record's sealed content can't be shown now (`payload` is then empty); absent when it can",
+            "title": "Unavailable"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "created_at",
+          "uri",
+          "payload",
+          "transform",
+          "labels",
+          "meta",
+          "status_changed_at",
+          "status_reason",
+          "embedding_model",
+          "replaced_by"
+        ],
+        "title": "RecordOut",
+        "type": "object"
+      },
+      "RecordRef": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ],
+        "title": "RecordRef",
+        "type": "object"
+      },
+      "RecordsPage": {
+        "additionalProperties": true,
+        "properties": {
+          "next_after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next After"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/Record"
+            },
+            "title": "Records",
+            "type": "array"
+          }
+        },
+        "required": [
+          "records",
+          "next_after"
+        ],
+        "title": "RecordsPage",
+        "type": "object"
+      },
+      "RelabelIn": {
+        "description": "What to relabel: the sources at `uri`, or every source under `prefix` in one cascade.",
+        "properties": {
+          "labels": {
+            "additionalProperties": true,
+            "title": "Labels",
+            "type": "object"
+          },
+          "prefix": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prefix"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "required": [
+          "labels",
+          "reason"
+        ],
+        "title": "RelabelIn",
+        "type": "object"
+      },
+      "ReleaseHoldOut": {
+        "additionalProperties": true,
+        "properties": {
+          "completed_erasures": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Completed Erasures",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "matter": {
+            "title": "Matter",
+            "type": "string"
+          },
+          "placed_at": {
+            "title": "Placed At",
+            "type": "string"
+          },
+          "placed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Placed By"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "records": {
+            "title": "Records",
+            "type": "integer"
+          },
+          "release_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Reason"
+          },
+          "released_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Released At"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "required": [
+          "id",
+          "matter",
+          "reason",
+          "placed_at",
+          "placed_by",
+          "records",
+          "subject",
+          "uri",
+          "released_at",
+          "release_reason",
+          "completed_erasures"
+        ],
+        "title": "ReleaseHoldOut",
+        "type": "object"
+      },
+      "ReleaseIn": {
+        "description": "What to release: the sources at `uri`, or under `prefix`, or the one record `id`; with `outcome`, only\nthose an ingestion scanner held with it (`error`: it couldn't screen them), there or, with none, anywhere. A\nframework document a scanner held is released by its source's URI, or by its ID.",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "note": {
+            "default": "reviewed",
+            "title": "Note",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "error",
+                  "flagged"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "prefix": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prefix"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "title": "ReleaseIn",
+        "type": "object"
+      },
+      "RetractIn": {
+        "additionalProperties": false,
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ids"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "RetractIn",
+        "type": "object"
+      },
+      "SearchIn": {
+        "additionalProperties": false,
+        "properties": {
+          "k": {
+            "default": 5,
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "K",
+            "type": "integer"
+          },
+          "meta": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meta"
+          },
+          "mode": {
+            "default": "vector",
+            "enum": [
+              "vector",
+              "hybrid",
+              "keyword"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolicyIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Query"
+          },
+          "vector": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 16000,
+            "title": "Vector",
+            "type": "array"
+          }
+        },
+        "required": [
+          "vector",
+          "model"
+        ],
+        "title": "SearchIn",
+        "type": "object"
+      },
+      "SearchOut": {
+        "additionalProperties": true,
+        "properties": {
+          "hits": {
+            "items": {
+              "$ref": "#/components/schemas/Hit"
+            },
+            "title": "Hits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "hits"
+        ],
+        "title": "SearchOut",
+        "type": "object"
+      },
+      "SourceIn": {
+        "properties": {
+          "labels": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Labels"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Full content. Omit to register the source by URI only.",
+            "title": "Text"
+          },
+          "uri": {
+            "title": "Uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri"
+        ],
+        "title": "SourceIn",
+        "type": "object"
+      },
+      "SourceResult": {
+        "additionalProperties": true,
+        "description": "One item of a batch: its record, or why it was refused.",
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "status_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Reason"
+          },
+          "unanalysed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "True when no scanner could read it",
+            "title": "Unanalysed"
+          },
+          "verdicts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Verdict"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why, when a scanner held it",
+            "title": "Verdicts"
+          }
+        },
+        "title": "SourceResult",
+        "type": "object"
+      },
+      "SourcesIn": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SourceIn"
+            },
+            "maxItems": 1000,
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "SourcesIn",
+        "type": "object"
+      },
+      "StatusOut": {
+        "additionalProperties": true,
+        "properties": {
+          "active_embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Embedding Model"
+          },
+          "ann_index": {
+            "additionalProperties": true,
+            "title": "Ann Index",
+            "type": "object"
+          },
+          "answer_spans": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Spans"
+          },
+          "cascades": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The large cascades' database-wide slots (beta): `slots` (this process's `RECEIPTDB_CASCADE_SLOTS`), `held`, `highest_held`, and `mismatch` when a slot at or over the setting is held (another process is configured with more)",
+            "title": "Cascades"
+          },
+          "database": {
+            "additionalProperties": true,
+            "title": "Database",
+            "type": "object"
+          },
+          "license": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "License"
+          },
+          "onetrust": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Onetrust"
+          },
+          "openlineage": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openlineage"
+          },
+          "process": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The worker that answered: its pid, its CPUs, and whether `receipt serve` pinned it (and why not)",
+            "title": "Process"
+          },
+          "queues": {
+            "additionalProperties": true,
+            "title": "Queues",
+            "type": "object"
+          },
+          "records": {
+            "additionalProperties": true,
+            "description": "Records by status and kind",
+            "title": "Records",
+            "type": "object"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "siem": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Siem"
+          },
+          "tenants_not_ready": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenants Not Ready"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "webhooks": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Webhooks"
+          }
+        },
+        "required": [
+          "version",
+          "schema_version",
+          "database",
+          "ann_index",
+          "active_embedding_model",
+          "queues",
+          "records"
+        ],
+        "title": "StatusOut",
+        "type": "object"
+      },
+      "SubjectAccessOut": {
+        "properties": {
+          "candidates_not_reached": {
+            "default": 0,
+            "description": "Records where a detector found the subject and nobody has confirmed it: not in `records` (they don't name the subject as theirs) until promoted (`receipt pii candidates --subject`)",
+            "title": "Candidates Not Reached",
+            "type": "integer"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pass as `after` for the next page; null on the last",
+            "title": "Next"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/SubjectRecord"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "subject_hash": {
+            "description": "The subject's keyed hash, as erasure certificates name them",
+            "title": "Subject Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject_hash",
+          "records"
+        ],
+        "title": "SubjectAccessOut",
+        "type": "object"
+      },
+      "SubjectRecord": {
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": true,
+            "title": "Labels",
+            "type": "object"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          },
+          "origins": {
+            "description": "The sources it derives from (hashed as `uri` is)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Origins",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "transform": {
+            "description": "How the record was made from its inputs",
+            "title": "Transform",
+            "type": "string"
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the record's sealed content can't be shown now (`content` is then empty); absent when it can",
+            "title": "Unavailable"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A source's URI; hashed when its source names someone else too",
+            "title": "Uri"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "created_at",
+          "content",
+          "transform",
+          "origins",
+          "meta",
+          "labels"
+        ],
+        "title": "SubjectRecord",
+        "type": "object"
+      },
+      "SupersedeIn": {
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current"
+          },
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ids"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri"
+          }
+        },
+        "title": "SupersedeIn",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "VectorIn": {
+        "properties": {
+          "record_id": {
+            "title": "Record Id",
+            "type": "string"
+          },
+          "vector": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 16000,
+            "title": "Vector",
+            "type": "array"
+          }
+        },
+        "required": [
+          "record_id",
+          "vector"
+        ],
+        "title": "VectorIn",
+        "type": "object"
+      },
+      "Verdict": {
+        "additionalProperties": true,
+        "properties": {
+          "categories": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Categories",
+            "type": "array"
+          },
+          "detail": {
+            "additionalProperties": true,
+            "title": "Detail",
+            "type": "object"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it flagged or raised; null when it found nothing (a `passed`)",
+            "title": "Reason"
+          },
+          "scanned_at": {
+            "title": "Scanned At",
+            "type": "string"
+          },
+          "scanner": {
+            "title": "Scanner",
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          }
+        },
+        "required": [
+          "scanner",
+          "outcome",
+          "reason",
+          "score",
+          "categories",
+          "detail",
+          "scanned_at"
+        ],
+        "title": "Verdict",
+        "type": "object"
+      },
+      "VerdictsOut": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "verdicts": {
+            "items": {
+              "$ref": "#/components/schemas/Verdict"
+            },
+            "title": "Verdicts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "verdicts"
+        ],
+        "title": "VerdictsOut",
+        "type": "object"
+      },
+      "WhoamiOut": {
+        "additionalProperties": true,
+        "properties": {
+          "bound": {
+            "title": "Bound",
+            "type": "boolean"
+          },
+          "deployment": {
+            "title": "Deployment",
+            "type": "boolean"
+          },
+          "features": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Features",
+            "type": "array"
+          },
+          "key_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Id"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "tenant": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User"
+          }
+        },
+        "required": [
+          "scopes",
+          "tenant",
+          "user",
+          "key_id",
+          "bound",
+          "deployment",
+          "features"
+        ],
+        "title": "WhoamiOut",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "stability": "stable",
+    "title": "ReceiptDB"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/health": {
+      "get": {
+        "description": "Liveness: the process is up. It doesn't touch the database, so an outage doesn't restart pods.",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health",
+        "x-stability": "stable"
+      }
+    },
+    "/ready": {
+      "get": {
+        "description": "Readiness: the database answers and takes writes (not a standby or read-only). 503 takes this\nreplica out of load balancing until it does.\nThe body also reports the default schema's search index (`ann_index`: `state`, `needed`, and `building`\nwhile a build or a rebuild runs); a missing index never makes a replica unready, since search still works,\nonly slower.",
+        "operationId": "ready_ready_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Ready",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/ann-index": {
+      "post": {
+        "description": "Build the search index for the caller's ledger, in the background: 202 while it's being built, 200 once\nit's `ready` with no build running and nothing left to clear. To wait for a build, poll `/v1/status` until\n`ann_index` has `state` `ready` with `building` and `leftover` both false, which is when this route answers\n200 (`building` alone is false for a moment after a 202, until the build it started holds its lock; a build\nthat failed ends with another `state` and `building` false). A rebuild, or the clearing of what an\ninterrupted one left, running elsewhere (`receipt index build`, another replica) is 202 too, with `state`\n`ready` and `building` true: search uses the index meanwhile, and nothing more is started. The build runs\nconcurrently with traffic.",
+        "operationId": "ann_index_v1_ann_index_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnnIndexIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnIndexOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnIndexOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ann Index",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/answers": {
+      "post": {
+        "operationId": "record_answer_v1_answers_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordAnswerOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The database is busy or unreachable, or the tenant has too many requests in flight, or a separate key store is behind the ledger (`KeyStoreBehind`, Enterprise: nothing written; needs an operator): retry after `Retry-After` seconds"
+          }
+        },
+        "summary": "Record Answer",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/audit/answers": {
+      "get": {
+        "description": "Every answer's audit record, oldest first (`order=desc`: newest first). An erased answer is listed too, as a\ntombstone: its ID, times, status (`erased`) and lineage IDs, its content (`question`, `answer`, `asked_by`)\nnull; its erasure certificate is its record. Page with `after` = the previous page's `next_after`, in the same\norder, until it is null.",
+        "operationId": "audit_answers_v1_audit_answers_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          },
+          {
+            "in": "query",
+            "name": "asked_by",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Asked By"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 1000,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "asc",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditAnswersOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Audit Answers",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/dsr/access": {
+      "post": {
+        "description": "What the ledger holds about a data subject, oldest first, a page at a time: content included, nothing that\nnames a third party. 204 when nothing names them.",
+        "operationId": "dsrAccess",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DsrAccessIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubjectAccessOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "204": {
+            "description": "Nothing names the subject: never stored, or erased already"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "`after` names no record about the subject (an erasure since the last page, or a mangled cursor): start again without it"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "No key, or a key that doesn't verify"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The key lacks the `admin` scope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "The body doesn't validate (a `limit` outside 1 to 1000)"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The caller is over `RECEIPTDB_RATE_LIMIT`, or its address over `RECEIPTDB_AUTH_FAILURES_PER_MINUTE`: retry after `Retry-After` seconds"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The database is busy or unreachable, or the tenant has too many requests in flight: retry after `Retry-After` seconds"
+          }
+        },
+        "summary": "What is held about a data subject",
+        "tags": [
+          "DSR target"
+        ],
+        "x-stability": "stable"
+      }
+    },
+    "/v1/dsr/erasure": {
+      "post": {
+        "description": "Erase everything about a data subject and everything derived from it; the certificate in both forms, whose\n`held` lists what a legal hold or a retention requirement keeps (the request then waits: `GET /v1/dsr/pending`).\n204 when nothing names them, so a platform's retry is harmless; 202 when everything that does is held already:\nnothing is erased or logged, and the body says what keeps it.",
+        "operationId": "dsrErasure",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DsrErasureIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErasureCertificateOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DsrDeferredOut"
+                }
+              }
+            },
+            "description": "Everything that names the subject is held already: nothing written"
+          },
+          "204": {
+            "description": "Nothing names the subject: never stored, or erased already"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The ledger refused the erasure (a subject's erasure on a deployment that can't destroy their key: the master key is missing)"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "No key, or a key that doesn't verify"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The key lacks the `admin` scope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Concurrent writes kept deriving from the records being erased (`CascadeContention`); nothing changed: retry after `Retry-After` seconds"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/HTTPValidationError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorOut"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The body doesn't validate (a `request_id` outside 1 to 128 of `A-Za-z0-9._:-`), or the `reason` names someone (`ReasonError`): nothing erased"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The caller is over `RECEIPTDB_RATE_LIMIT`, or its address over `RECEIPTDB_AUTH_FAILURES_PER_MINUTE`: retry after `Retry-After` seconds"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The database is busy or unreachable, the tenant has too many requests in flight, or the erasure is of more than 20,000 records and every large-cascade slot is taken (`CascadeBusy`, nothing changed), or a separate key store didn't answer (`KeyStoreUnavailable`, Enterprise: nothing erased): retry after `Retry-After` seconds"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The erasure took longer than the cascade ceiling (`CascadeTimeout`) and was rolled back; nothing changed"
+          }
+        },
+        "summary": "Erase a data subject",
+        "tags": [
+          "DSR target"
+        ],
+        "x-stability": "stable"
+      }
+    },
+    "/v1/dsr/pending": {
+      "get": {
+        "description": "DSR requests whose erasure a legal hold or a retention requirement deferred, oldest first: what keeps their\nrecords, and whether the platform was told. With `include_completed`, those since completed too.",
+        "operationId": "dsr_pending_v1_dsr_pending_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_completed",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Completed",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DsrPendingOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dsr Pending",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/embeddings": {
+      "post": {
+        "operationId": "put_embeddings_v1_embeddings_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmbeddingsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutEmbeddingsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The database is busy or unreachable, or the tenant has too many requests in flight, or a separate key store is behind the ledger (`KeyStoreBehind`, Enterprise: nothing written; needs an operator): retry after `Retry-After` seconds"
+          }
+        },
+        "summary": "Put Embeddings",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/erase": {
+      "post": {
+        "description": "Erase a URI's records or a data subject's, and everything derived from them; the response is the erasure's\ncertificate, in both forms. Keep it outside the database: the caller is the only one given it, the ledger\ncan't issue it again, and after a restore it is what replays this erasure (docs/ops/backup-restore.md,\n\"Keeping the certificates\").",
+        "operationId": "erase_v1_erase_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EraseIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErasureCertificateOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Erase",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "description": "The change feed. `ops`: comma-separated operations, or \"all\" (default: lifecycle operations and `feed_fork`).",
+        "operationId": "events_v1_events_get",
+        "parameters": [
+          {
+            "description": "The last event ID seen (`next_after`), or 0 for the oldest event",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "The last event ID seen (`next_after`), or 0 for the oldest event",
+              "format": "int64",
+              "title": "After",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ops",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ops"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Events",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/holds": {
+      "get": {
+        "operationId": "holds_v1_holds_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_released",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Released",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "matter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Matter"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Holds",
+        "x-stability": "stable"
+      },
+      "post": {
+        "description": "Legal hold on a source URI or a data subject: erasure and retention keep what it covers.",
+        "operationId": "place_hold_v1_holds_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoldIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Hold"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Place Hold",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/holds/{hold_id}": {
+      "get": {
+        "operationId": "hold_v1_holds__hold_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "hold_id",
+            "required": true,
+            "schema": {
+              "title": "Hold Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Hold"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Hold",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/holds/{hold_id}/release": {
+      "post": {
+        "description": "Release a hold, completing the erasures it held back for what nothing else keeps.",
+        "operationId": "release_hold_v1_holds__hold_id__release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "hold_id",
+            "required": true,
+            "schema": {
+              "title": "Hold Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoldReleaseIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseHoldOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Release Hold",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/parts/retract": {
+      "post": {
+        "operationId": "retract_parts_v1_parts_retract_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PartsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Impact"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Retract Parts",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/parts/supersede": {
+      "post": {
+        "description": "Versioned documents: supersede the parts of a source (or one document) not in `current`.",
+        "operationId": "supersede_parts_v1_parts_supersede_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PartsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Impact"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Supersede Parts",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/quarantine": {
+      "post": {
+        "operationId": "quarantine_v1_quarantine_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuarantineIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Impact"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Quarantine",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/records": {
+      "get": {
+        "description": "Newest first. Page with `after` = the previous page's `next_after`, until it is null: a page can hold fewer\nthan `limit` records and not be the last. `unknown_provenance=true` (or `false`) keeps only records with (or\nwithout) that label. `exclude_kind` (comma-separated) leaves those kinds out, e.g. `chunk,part,embedding` for\nthe documents and what was made from them without the plumbing.",
+        "operationId": "list_records_v1_records_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "uri",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Uri"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "in": "query",
+            "name": "principals",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Principals"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User"
+            }
+          },
+          {
+            "in": "query",
+            "name": "unknown_provenance",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Unknown Provenance"
+            }
+          },
+          {
+            "in": "query",
+            "name": "exclude_kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Exclude Kind"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordsPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Records",
+        "x-stability": "stable"
+      },
+      "post": {
+        "operationId": "derive_v1_records_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeriveOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The database is busy or unreachable, or the tenant has too many requests in flight, or a separate key store is behind the ledger (`KeyStoreBehind`, Enterprise: nothing written; needs an operator): retry after `Retry-After` seconds"
+          }
+        },
+        "summary": "Derive",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/records/batch": {
+      "post": {
+        "operationId": "derive_many_v1_records_batch_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeriveManyOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The database is busy or unreachable, or the tenant has too many requests in flight, or a separate key store is behind the ledger (`KeyStoreBehind`, Enterprise: nothing written; needs an operator): retry after `Retry-After` seconds"
+          }
+        },
+        "summary": "Derive Many",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/records/{rid}": {
+      "get": {
+        "operationId": "get_record_v1_records__rid__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rid",
+            "required": true,
+            "schema": {
+              "title": "Rid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "principals",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Principals"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Record",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/records/{rid}/descendants": {
+      "get": {
+        "description": "Nearest first, `limit` at a time. Page with `after` = the previous page's `next_after`.",
+        "operationId": "descendants_v1_records__rid__descendants_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rid",
+            "required": true,
+            "schema": {
+              "title": "Rid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "principals",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Principals"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DescendantsPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Descendants",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/records/{rid}/explain": {
+      "get": {
+        "operationId": "explain_v1_records__rid__explain_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rid",
+            "required": true,
+            "schema": {
+              "title": "Rid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "principals",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Principals"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplainOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Explain",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/records/{rid}/history": {
+      "get": {
+        "description": "Every status change of a record, oldest first: when it was retracted, superseded, restored, ...",
+        "operationId": "history_v1_records__rid__history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rid",
+            "required": true,
+            "schema": {
+              "title": "Rid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "principals",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Principals"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "History",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/records/{rid}/lineage": {
+      "get": {
+        "description": "The derivation tree as data (what `explain` renders as text); unreadable ancestors are redacted. A record\nwhose root sources the live recheck drops is a 404: its origins hold every ancestor's.",
+        "operationId": "lineage_v1_records__rid__lineage_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rid",
+            "required": true,
+            "schema": {
+              "title": "Rid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "principals",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Principals"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LineageOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Lineage",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/records/{rid}/verdicts": {
+      "get": {
+        "description": "What the ingestion scanners said of a source they quarantined, in the order they ran.",
+        "operationId": "verdicts_v1_records__rid__verdicts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rid",
+            "required": true,
+            "schema": {
+              "title": "Rid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "principals",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Principals"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerdictsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verdicts",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/relabel": {
+      "post": {
+        "operationId": "relabel_v1_relabel_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RelabelIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Impact"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The database is busy or unreachable, or the tenant has too many requests in flight, or a separate key store is behind the ledger (`KeyStoreBehind`, Enterprise: nothing written; needs an operator): retry after `Retry-After` seconds"
+          }
+        },
+        "summary": "Relabel",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/release": {
+      "post": {
+        "operationId": "release_v1_release_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Impact"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Release",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/retract": {
+      "post": {
+        "operationId": "retract_v1_retract_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetractIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Impact"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Retract",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/search": {
+      "post": {
+        "operationId": "search_v1_search_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/sources": {
+      "post": {
+        "operationId": "put_source_v1_sources_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutSourceOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The database is busy or unreachable, or the tenant has too many requests in flight, or a separate key store is behind the ledger (`KeyStoreBehind`, Enterprise: nothing written; needs an operator): retry after `Retry-After` seconds"
+          }
+        },
+        "summary": "Put Source",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/sources/batch": {
+      "post": {
+        "description": "Many sources in one transaction (`Ledger.put_sources`): a result per item, in order, each as `POST\n/v1/sources` returns it, or the refusal it would have answered with (`error`, `detail`). An item's labels that\naren't valid answer 422 for the batch, and trust above a bound key's ceiling 403, naming the item (`items[n]`)\nand its URI. With ingestion scanners, the new items are screened before the transaction,\n`RECEIPTDB_SCAN_CONCURRENCY` (8) at a time across the server's batches: a request alone takes about its new\nitems \u00f7 8 \u00d7 the scanner's latency, so send batches of a hundred or so to a hosted scanner.",
+        "operationId": "put_sources_v1_sources_batch_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourcesIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutSourcesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "The database is busy or unreachable, or the tenant has too many requests in flight, or a separate key store is behind the ledger (`KeyStoreBehind`, Enterprise: nothing written; needs an operator): retry after `Retry-After` seconds"
+          }
+        },
+        "summary": "Put Sources",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/status": {
+      "get": {
+        "operationId": "status_v1_status_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Status",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/supersede": {
+      "post": {
+        "operationId": "supersede_v1_supersede_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupersedeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Impact"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Supersede",
+        "x-stability": "stable"
+      }
+    },
+    "/v1/whoami": {
+      "get": {
+        "description": "Who the caller is and what it may do, for a client that shows only what it may use (the explorer):\nits scopes, its tenant (None: the deployment's default schema), a signed-in user's name, a key's ID, whether\nit is bound, and the licensed Enterprise features. The deployment's API key, or a server without keys, has\nevery scope.",
+        "operationId": "whoami_v1_whoami_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhoamiOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Whoami",
+        "x-stability": "stable"
+      }
+    }
+  }
+}

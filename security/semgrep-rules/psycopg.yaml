@@ -1,0 +1,45 @@
+# ReceiptDB's own Semgrep rules (M5-44), mounted beside the pinned semgrep-rules checkout by scripts/scan-semgrep.py.
+rules:
+- id: psycopg-execute-built-sql
+  message: >-
+    SQL text built with an f-string, `%`, `.format()` or `+` and passed to `execute`. Bind every value as a
+    parameter (`%s`, `%(name)s`) and compose identifiers with `psycopg.sql` (`sql.SQL("...").format(sql.Identifier(x))`);
+    a fragment built in code may be accepted in the baseline with its reason, never caller input in the text.
+  metadata:
+    category: security
+    subcategory: [audit]
+    cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"]
+    owasp: ["A03:2021 - Injection"]
+    origin: "semgrep-rules python/sqlalchemy/security/sqlalchemy-execute-raw-query, whose patterns aren't SQLAlchemy's: for psycopg"
+  severity: ERROR
+  languages: [python]
+  patterns:
+  - pattern-either:
+    - pattern: $CONN.execute($SQL + ..., ...)
+    - pattern: $CONN.execute($SQL % (...), ...)
+    - pattern: $CONN.execute($SQL.format(...), ...)
+    - pattern: $CONN.execute(f"...{...}...", ...)
+    - patterns:
+      - pattern-inside: |
+          $QUERY = $SQL + ...
+          ...
+      - pattern: $CONN.execute($QUERY, ...)
+    - patterns:
+      - pattern-inside: |
+          $QUERY = $SQL % (...)
+          ...
+      - pattern: $CONN.execute($QUERY, ...)
+    - patterns:
+      - pattern-inside: |
+          $QUERY = $SQL.format(...)
+          ...
+      - pattern: $CONN.execute($QUERY, ...)
+    - patterns:
+      - pattern-inside: |
+          $QUERY = f"...{...}..."
+          ...
+      - pattern: $CONN.execute($QUERY, ...)
+  # psycopg's composition quotes what it puts in: a literal template formatted with Composables
+  - pattern-not: $CONN.execute(sql.SQL("...").format(...), ...)
+  - pattern-not: $CONN.execute(sql.SQL("..."), ...)
+  - pattern-not: $CONN.execute(sql.SQL("...").join(...) + sql.SQL("..."), ...)

@@ -1,0 +1,50 @@
+# Tuned Postgres for benchmarks on a dedicated 8-vCPU, 32 GB machine (see bench/tuning.md).
+#   docker compose -f docker-compose.yml -f docker-compose.bench.yml up -d --wait
+# Durability settings (fsync, synchronous_commit, full_page_writes) stay at their safe defaults.
+services:
+  postgres:
+    network_mode: host  # no docker-proxy hop per query; listens on localhost (plus RECEIPTDB_LISTEN)
+    ports: !reset []
+    shm_size: 4gb
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements  # statements by cost, in the pass's index-usage.txt
+      - -c
+      - pg_stat_statements.track_planning=on  # planning time per statement too (2026-11-05: where a search's DB time goes)
+      - -c
+      - listen_addresses=${RECEIPTDB_LISTEN:-localhost}
+      - -c
+      - port=54329
+      - -c
+      - shared_buffers=8GB
+      - -c
+      - huge_pages=try
+      - -c
+      - effective_cache_size=24GB
+      - -c
+      - work_mem=32MB
+      - -c
+      - maintenance_work_mem=2GB
+      - -c
+      - max_parallel_maintenance_workers=4
+      - -c
+      - max_parallel_workers_per_gather=4
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - wal_buffers=64MB
+      - -c
+      - max_wal_size=8GB
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - wal_compression=lz4
+      - -c
+      - jit=off
+      - -c
+      - max_connections=500  # 40 API processes x RECEIPTDB_POOL_SIZE 10 and 10 spare (was 400 to 2026-11-04: M5-36's 24 x 10, the sweep's 8 x 32)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -p 54329 -U receipt -d receipt"]

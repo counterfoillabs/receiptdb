@@ -1,0 +1,1019 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ReceiptDB DSR target",
+    "version": "1",
+    "description": "Erasure and access for data-subject requests, as a DSR platform calls them. Both answer 204 when nothing names the subject (never stored, or erased already), so a retry is harmless. Both need a key with the `admin` scope, and act in that key's ledger: the deployment's key in its default schema, an Enterprise tenant's admin key in that tenant only (a platform that should reach every tenant is configured once per tenant, with each tenant's key; OneTrust and Transcend, built in, reach every tenant themselves). Rendered by scripts/reference.py from the server's routes; docs/compliance/dsr.md, \"Data-subject requests\", says how to connect a platform."
+  },
+  "servers": [
+    {
+      "url": "https://receiptdb.example.com"
+    }
+  ],
+  "paths": {
+    "/v1/dsr/erasure": {
+      "post": {
+        "tags": [
+          "DSR target"
+        ],
+        "summary": "Erase a data subject",
+        "description": "Erase everything about a data subject and everything derived from it; the certificate in both forms, whose\n`held` lists what a legal hold or a retention requirement keeps (the request then waits: `GET /v1/dsr/pending`).\n204 when nothing names them, so a platform's retry is harmless; 202 when everything that does is held already:\nnothing is erased or logged, and the body says what keeps it.\n\nNeeds the `admin` scope.",
+        "operationId": "dsrErasure",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DsrErasureIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErasureCertificateOut"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Everything that names the subject is held already: nothing written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DsrDeferredOut"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Nothing names the subject: never stored, or erased already"
+          },
+          "401": {
+            "description": "No key, or a key that doesn't verify",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks the `admin` scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The caller is over `RECEIPTDB_RATE_LIMIT`, or its address over `RECEIPTDB_AUTH_FAILURES_PER_MINUTE`: retry after `Retry-After` seconds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database is busy or unreachable, the tenant has too many requests in flight, or the erasure is of more than 20,000 records and every large-cascade slot is taken (`CascadeBusy`, nothing changed), or a separate key store didn't answer (`KeyStoreUnavailable`, Enterprise: nothing erased): retry after `Retry-After` seconds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body doesn't validate (a `request_id` outside 1 to 128 of `A-Za-z0-9._:-`), or the `reason` names someone (`ReasonError`): nothing erased",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/HTTPValidationError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorOut"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The ledger refused the erasure (a subject's erasure on a deployment that can't destroy their key: the master key is missing)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Concurrent writes kept deriving from the records being erased (`CascadeContention`); nothing changed: retry after `Retry-After` seconds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The erasure took longer than the cascade ceiling (`CascadeTimeout`) and was rolled back; nothing changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-stability": "stable",
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/dsr/access": {
+      "post": {
+        "tags": [
+          "DSR target"
+        ],
+        "summary": "What is held about a data subject",
+        "description": "What the ledger holds about a data subject, oldest first, a page at a time: content included, nothing that\nnames a third party. 204 when nothing names them.\n\nNeeds the `admin` scope.",
+        "operationId": "dsrAccess",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DsrAccessIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubjectAccessOut"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Nothing names the subject: never stored, or erased already"
+          },
+          "401": {
+            "description": "No key, or a key that doesn't verify",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks the `admin` scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The caller is over `RECEIPTDB_RATE_LIMIT`, or its address over `RECEIPTDB_AUTH_FAILURES_PER_MINUTE`: retry after `Retry-After` seconds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database is busy or unreachable, or the tenant has too many requests in flight: retry after `Retry-After` seconds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body doesn't validate (a `limit` outside 1 to 1000)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`after` names no record about the subject (an erasure since the last page, or a mangled cursor): start again without it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "x-stability": "stable",
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AlreadyErasedOut": {
+        "properties": {
+          "event": {
+            "type": "integer",
+            "title": "Event",
+            "description": "The earlier erasure's event ID in the change feed (`GET /v1/events`)"
+          },
+          "certificate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Certificate",
+            "description": "Its certificate's ID; absent for an erasure that recorded none"
+          },
+          "erased_at": {
+            "type": "string",
+            "title": "Erased At",
+            "description": "When its event was logged"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "description": "How many records it erased"
+          },
+          "by_kind": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Kind",
+            "description": "Those records by kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "event",
+          "erased_at",
+          "count",
+          "by_kind"
+        ],
+        "title": "AlreadyErasedOut",
+        "description": "The earlier erasure an erasure that found nothing left points at, from its erase event."
+      },
+      "CertificateBody": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id",
+            "description": "The certificate's ID (a UUID), the same in both forms and in the erase event; absent when the erasure recorded none"
+          },
+          "erased_at": {
+            "type": "string",
+            "title": "Erased At"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "scope": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Scope",
+            "description": "What was erased: subject_hash, dsr_request, key_destroyed (Enterprise)"
+          },
+          "committed": {
+            "type": "boolean",
+            "title": "Committed"
+          },
+          "compacted": {
+            "type": "boolean",
+            "title": "Compacted"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts",
+            "description": "Records this erasure erased, by kind"
+          },
+          "records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Records",
+            "description": "Each erased record's id and kind; a completion of a held-back erasure also lists those an earlier erasure erased first"
+          },
+          "erased_before": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Erased Before",
+            "description": "How many of `records` an earlier erasure erased (a completion of a held-back erasure; absent otherwise)"
+          },
+          "answers": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            ],
+            "title": "Answers"
+          },
+          "held": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Held",
+            "description": "Records kept by a legal hold or a retention requirement, and why"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds",
+            "description": "How long the erasure took, measured by the server around its transaction; in the operator's form only, inside the digest"
+          },
+          "already_erased": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlreadyErasedOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When this erasure found nothing left because an earlier one erased it: that erasure, from its erase event (for example a retry after a 503 whose erasure had committed); absent otherwise"
+          },
+          "ledger": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertificateLedgerOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ledger that erased, inside the digest: a replay after a restore refuses the certificate in another one; absent from a certificate an earlier server issued"
+          },
+          "digest": {
+            "type": "string",
+            "title": "Digest",
+            "description": "SHA-256 of the certificate's other contents, to check a copy later"
+          },
+          "for_subject": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "For Subject"
+          },
+          "signature": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signature",
+            "description": "Ed25519 over the canonical JSON (Enterprise)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "erased_at",
+          "reason",
+          "scope",
+          "committed",
+          "compacted",
+          "counts",
+          "records",
+          "answers",
+          "held",
+          "digest"
+        ],
+        "title": "CertificateBody",
+        "description": "An erasure certificate. `answers` and `held` are lists in the operator's form; in the data\nsubject's form `answers` is {count, answered_at} and nothing names a third party."
+      },
+      "CertificateLedgerOut": {
+        "properties": {
+          "schema": {
+            "type": "string",
+            "title": "Schema",
+            "description": "Its schema (a tenant's, with Enterprise)"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id",
+            "description": "Its ID, a random UUID that a backup and a restore keep"
+          }
+        },
+        "type": "object",
+        "required": [
+          "schema"
+        ],
+        "title": "CertificateLedgerOut",
+        "description": "The ledger an erasure certificate was issued in, which `receipt erase --replay` checks before anything else."
+      },
+      "DsrAccessIn": {
+        "properties": {
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Subject",
+            "description": "Data-subject identifier, e.g. 'person:alice@example.com'"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "description": "Records per page",
+            "default": 500
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After",
+            "description": "The last record ID of the previous page"
+          }
+        },
+        "type": "object",
+        "required": [
+          "subject"
+        ],
+        "title": "DsrAccessIn"
+      },
+      "DsrDeferredOut": {
+        "properties": {
+          "deferred": {
+            "type": "boolean",
+            "title": "Deferred",
+            "default": true
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "subject_hash": {
+            "type": "string",
+            "title": "Subject Hash",
+            "description": "The subject's keyed hash, as erasure certificates name them"
+          },
+          "records": {
+            "type": "integer",
+            "title": "Records",
+            "description": "Records still held"
+          },
+          "holds": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Holds",
+            "description": "The unreleased legal holds keeping them: id, matter"
+          },
+          "retention": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Retention",
+            "description": "The retention requirements keeping them: id, authority, and the latest date one keeps a record until"
+          },
+          "due": {
+            "type": "integer",
+            "title": "Due",
+            "description": "Records nothing keeps any more: the next `receipt retention` run erases them"
+          }
+        },
+        "type": "object",
+        "required": [
+          "subject_hash",
+          "records",
+          "holds",
+          "retention",
+          "due"
+        ],
+        "title": "DsrDeferredOut",
+        "description": "Everything that names the subject is held already: what keeps it. Nothing was erased or logged."
+      },
+      "DsrErasureIn": {
+        "properties": {
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Subject",
+            "description": "Data-subject identifier, e.g. 'person:alice@example.com'"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Reason",
+            "description": "Why, kept in the audit log for good: it may not name anyone"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id",
+            "description": "The DSR platform's request ID, kept in both forms of the certificate"
+          }
+        },
+        "type": "object",
+        "required": [
+          "subject",
+          "reason"
+        ],
+        "title": "DsrErasureIn"
+      },
+      "ErasureCertificateOut": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id",
+            "description": "The certificate's ID (a UUID), the same in both forms and in the erase event; absent when the erasure recorded none"
+          },
+          "erased_at": {
+            "type": "string",
+            "title": "Erased At"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "scope": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Scope",
+            "description": "What was erased: subject_hash, dsr_request, key_destroyed (Enterprise)"
+          },
+          "committed": {
+            "type": "boolean",
+            "title": "Committed"
+          },
+          "compacted": {
+            "type": "boolean",
+            "title": "Compacted"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts",
+            "description": "Records this erasure erased, by kind"
+          },
+          "records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Records",
+            "description": "Each erased record's id and kind; a completion of a held-back erasure also lists those an earlier erasure erased first"
+          },
+          "erased_before": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Erased Before",
+            "description": "How many of `records` an earlier erasure erased (a completion of a held-back erasure; absent otherwise)"
+          },
+          "answers": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            ],
+            "title": "Answers"
+          },
+          "held": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Held",
+            "description": "Records kept by a legal hold or a retention requirement, and why"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds",
+            "description": "How long the erasure took, measured by the server around its transaction; in the operator's form only, inside the digest"
+          },
+          "already_erased": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlreadyErasedOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When this erasure found nothing left because an earlier one erased it: that erasure, from its erase event (for example a retry after a 503 whose erasure had committed); absent otherwise"
+          },
+          "ledger": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertificateLedgerOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ledger that erased, inside the digest: a replay after a restore refuses the certificate in another one; absent from a certificate an earlier server issued"
+          },
+          "digest": {
+            "type": "string",
+            "title": "Digest",
+            "description": "SHA-256 of the certificate's other contents, to check a copy later"
+          },
+          "for_subject": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "For Subject"
+          },
+          "signature": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signature",
+            "description": "Ed25519 over the canonical JSON (Enterprise)"
+          },
+          "subject_certificate": {
+            "$ref": "#/components/schemas/CertificateBody",
+            "description": "The data subject's form, to hand to them"
+          }
+        },
+        "type": "object",
+        "required": [
+          "erased_at",
+          "reason",
+          "scope",
+          "committed",
+          "compacted",
+          "counts",
+          "records",
+          "answers",
+          "held",
+          "digest",
+          "subject_certificate"
+        ],
+        "title": "ErasureCertificateOut"
+      },
+      "ErrorOut": {
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "ErrorOut",
+        "description": "Why a request was refused: `error` names the kind when the ledger refused it."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "SubjectAccessOut": {
+        "properties": {
+          "subject_hash": {
+            "type": "string",
+            "title": "Subject Hash",
+            "description": "The subject's keyed hash, as erasure certificates name them"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/SubjectRecord"
+            },
+            "type": "array",
+            "title": "Records"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next",
+            "description": "Pass as `after` for the next page; null on the last"
+          },
+          "candidates_not_reached": {
+            "type": "integer",
+            "title": "Candidates Not Reached",
+            "description": "Records where a detector found the subject and nobody has confirmed it: not in `records` (they don't name the subject as theirs) until promoted (`receipt pii candidates --subject`)",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "subject_hash",
+          "records"
+        ],
+        "title": "SubjectAccessOut"
+      },
+      "SubjectRecord": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uri",
+            "description": "A source's URI; hashed when its source names someone else too"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "transform": {
+            "type": "string",
+            "title": "Transform",
+            "description": "How the record was made from its inputs"
+          },
+          "origins": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Origins",
+            "description": "The sources it derives from (hashed as `uri` is)"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          },
+          "labels": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Labels"
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable",
+            "description": "Why the record's sealed content can't be shown now (`content` is then empty); absent when it can"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "created_at",
+          "content",
+          "transform",
+          "origins",
+          "meta",
+          "labels"
+        ],
+        "title": "SubjectRecord"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The API key, or an Enterprise key with the admin scope (a tenant's reaches that tenant only)"
+      }
+    }
+  }
+}

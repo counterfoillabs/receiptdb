@@ -1,0 +1,27 @@
+{{- if .Values.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "receiptdb.fullname" . }}
+  labels:
+    {{- include "receiptdb.labels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "receiptdb.selectorLabels" . | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.serviceMonitor.interval }}
+      {{- with .Values.serviceMonitor.tokenSecretKey }}
+      # /metrics needs this token when the API is authenticated
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ $.Values.existingSecret }}
+          key: {{ . }}
+      {{- end }}
+{{- end }}

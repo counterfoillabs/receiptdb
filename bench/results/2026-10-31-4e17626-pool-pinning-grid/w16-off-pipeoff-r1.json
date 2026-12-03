@@ -1,0 +1,2032 @@
+{
+  "chunks": 100000,
+  "seconds": 30.0,
+  "clients": 64,
+  "rate": null,
+  "load_processes": 4,
+  "dsn_host": "10.0.0.3:54329/receipt",
+  "pin": "off",
+  "pin_cores": 2,
+  "load_cpus": "28-31",
+  "runs": [
+    {
+      "server_processes": 16,
+      "scenario": "search",
+      "clients": 64,
+      "mode": "closed",
+      "ops_per_s": 1986.5,
+      "requests_per_s": 1986.5,
+      "p50_ms": 9.66,
+      "p95_ms": 181.41,
+      "p99_ms": 206.33,
+      "mean_ms": 32.07,
+      "errors": 0,
+      "workers_cpus": {
+        "48016": {
+          "cpus": "0-27",
+          "pinned": false,
+          "reason": "off"
+        },
+        "48020": {
+          "cpus": "0-27",
+          "pinned": false,
+          "reason": "off"
+        }
+      },
+      "server_cpu_cores": 9.7,
+      "server_cpu_detail": {
+        "user_s": 8.33,
+        "system_s": 1.38,
+        "voluntary_switches": 39283.36,
+        "involuntary_switches": 50.07
+      },
+      "load_generator_cpu_cores": 0.81,
+      "database": {
+        "samples": 30,
+        "interval_s": 1.0,
+        "cpu_busy_cores_mean": 5.42,
+        "cpu_busy_cores_max": 5.69,
+        "cpu_iowait_cores_mean": 0.0,
+        "cpu_steal_cores_mean": 0.0,
+        "cpus": 8,
+        "backends_mean": {
+          "active CPU": 4.8,
+          "idle in transaction Client:ClientRead": 4.0,
+          "active IO:DataFileRead": 0.33,
+          "idle in transaction -": 0.17,
+          "active Client:ClientRead": 0.13,
+          "active LWLock:BufferMapping": 0.03
+        },
+        "seconds": [
+          {
+            "t": 1.01,
+            "cpu": {
+              "busy": 5.69,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 6,
+              "active IO:DataFileRead": 1,
+              "idle in transaction Client:ClientRead": 3
+            }
+          },
+          {
+            "t": 2.01,
+            "cpu": {
+              "busy": 5.51,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 5,
+              "active IO:DataFileRead": 1,
+              "idle in transaction Client:ClientRead": 4
+            }
+          },
+          {
+            "t": 3.01,
+            "cpu": {
+              "busy": 5.46,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 3,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 4.01,
+            "cpu": {
+              "busy": 5.45,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 3,
+              "idle in transaction Client:ClientRead": 4
+            }
+          },
+          {
+            "t": 5.01,
+            "cpu": {
+              "busy": 5.43,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 7,
+              "idle in transaction Client:ClientRead": 7
+            }
+          },
+          {
+            "t": 6.02,
+            "cpu": {
+              "busy": 5.39,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 4,
+              "active IO:DataFileRead": 1,
+              "active LWLock:BufferMapping": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 7.02,
+            "cpu": {
+              "busy": 5.48,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 6,
+              "active IO:DataFileRead": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 8.02,
+            "cpu": {
+              "busy": 5.27,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 4,
+              "idle in transaction Client:ClientRead": 8
+            }
+          },
+          {
+            "t": 9.02,
+            "cpu": {
+              "busy": 5.51,
+              "iowait": 0.01,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 5,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 4
+            }
+          },
+          {
+            "t": 10.02,
+            "cpu": {
+              "busy": 5.55,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 7,
+              "idle in transaction Client:ClientRead": 2
+            }
+          },
+          {
+            "t": 11.02,
+            "cpu": {
+              "busy": 5.51,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 6,
+              "idle in transaction Client:ClientRead": 4
+            }
+          },
+          {
+            "t": 12.03,
+            "cpu": {
+              "busy": 5.39,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 9,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 13.03,
+            "cpu": {
+              "busy": 5.38,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 4,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 14.03,
+            "cpu": {
+              "busy": 5.45,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 7,
+              "idle in transaction Client:ClientRead": 4
+            }
+          },
+          {
+            "t": 15.03,
+            "cpu": {
+              "busy": 5.41,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 4,
+              "idle in transaction Client:ClientRead": 2
+            }
+          },
+          {
+            "t": 16.03,
+            "cpu": {
+              "busy": 5.34,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 4,
+              "idle in transaction Client:ClientRead": 3
+            }
+          },
+          {
+            "t": 17.04,
+            "cpu": {
+              "busy": 5.38,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 3,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 18.04,
+            "cpu": {
+              "busy": 5.26,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 2,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 19.04,
+            "cpu": {
+              "busy": 5.46,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 6,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 3
+            }
+          },
+          {
+            "t": 20.04,
+            "cpu": {
+              "busy": 5.52,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 7,
+              "idle in transaction Client:ClientRead": 3
+            }
+          },
+          {
+            "t": 21.04,
+            "cpu": {
+              "busy": 5.37,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 6,
+              "active IO:DataFileRead": 2,
+              "idle in transaction Client:ClientRead": 1
+            }
+          },
+          {
+            "t": 22.04,
+            "cpu": {
+              "busy": 5.34,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 5,
+              "active IO:DataFileRead": 2,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 23.05,
+            "cpu": {
+              "busy": 5.35,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 4,
+              "idle in transaction Client:ClientRead": 3
+            }
+          },
+          {
+            "t": 24.05,
+            "cpu": {
+              "busy": 5.63,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 7,
+              "idle in transaction Client:ClientRead": 3
+            }
+          },
+          {
+            "t": 25.05,
+            "cpu": {
+              "busy": 5.35,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 2,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 26.05,
+            "cpu": {
+              "busy": 5.17,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 4,
+              "active IO:DataFileRead": 1,
+              "idle in transaction Client:ClientRead": 4
+            }
+          },
+          {
+            "t": 27.05,
+            "cpu": {
+              "busy": 5.48,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 5,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 2
+            }
+          },
+          {
+            "t": 28.05,
+            "cpu": {
+              "busy": 5.42,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 2,
+              "active IO:DataFileRead": 1,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 29.05,
+            "cpu": {
+              "busy": 5.36,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 5,
+              "idle in transaction Client:ClientRead": 2
+            }
+          },
+          {
+            "t": 30.06,
+            "cpu": {
+              "busy": 5.28,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 2,
+              "idle in transaction Client:ClientRead": 1
+            }
+          }
+        ]
+      },
+      "gate": {
+        "requests": 59995,
+        "queued": 11198,
+        "queued_share": 0.187,
+        "unserved": 0,
+        "wait_p50_ms": 109.84,
+        "wait_p95_ms": 192.75,
+        "wait_p99_ms": 213.88,
+        "wait_max_ms": 270.93,
+        "wait_p95_ms_all": 168.4,
+        "processes": 16,
+        "processes_missing": 0
+      },
+      "pool_size": 2
+    },
+    {
+      "server_processes": 16,
+      "scenario": "search",
+      "clients": 64,
+      "mode": "closed",
+      "ops_per_s": 1937.5,
+      "requests_per_s": 1937.5,
+      "p50_ms": 9.96,
+      "p95_ms": 120.09,
+      "p99_ms": 133.51,
+      "mean_ms": 32.89,
+      "errors": 0,
+      "workers_cpus": {
+        "48237": {
+          "cpus": "0-27",
+          "pinned": false,
+          "reason": "off"
+        },
+        "48238": {
+          "cpus": "0-27",
+          "pinned": false,
+          "reason": "off"
+        }
+      },
+      "server_cpu_cores": 9.88,
+      "server_cpu_detail": {
+        "user_s": 8.17,
+        "system_s": 1.71,
+        "voluntary_switches": 61917.21,
+        "involuntary_switches": 51.93
+      },
+      "load_generator_cpu_cores": 0.81,
+      "database": {
+        "samples": 30,
+        "interval_s": 1.0,
+        "cpu_busy_cores_mean": 5.49,
+        "cpu_busy_cores_max": 5.68,
+        "cpu_iowait_cores_mean": 0.0,
+        "cpu_steal_cores_mean": 0.0,
+        "cpus": 8,
+        "backends_mean": {
+          "idle in transaction Client:ClientRead": 5.93,
+          "active CPU": 4.7,
+          "active Client:ClientRead": 0.3,
+          "active IO:DataFileRead": 0.2,
+          "idle in transaction -": 0.2,
+          "active IO:DataFileWrite": 0.03
+        },
+        "seconds": [
+          {
+            "t": 1.01,
+            "cpu": {
+              "busy": 5.68,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 3,
+              "active IO:DataFileRead": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 2.01,
+            "cpu": {
+              "busy": 5.41,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 4,
+              "idle in transaction Client:ClientRead": 4
+            }
+          },
+          {
+            "t": 3.01,
+            "cpu": {
+              "busy": 5.44,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 1,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 4.01,
+            "cpu": {
+              "busy": 5.5,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 7,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 5.01,
+            "cpu": {
+              "busy": 5.32,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 5,
+              "idle in transaction Client:ClientRead": 7
+            }
+          },
+          {
+            "t": 6.02,
+            "cpu": {
+              "busy": 5.47,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 5,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 7.02,
+            "cpu": {
+              "busy": 5.32,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 3,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 7
+            }
+          },
+          {
+            "t": 8.02,
+            "cpu": {
+              "busy": 5.48,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 6,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 9.02,
+            "cpu": {
+              "busy": 5.57,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 6,
+              "active IO:DataFileRead": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 10.02,
+            "cpu": {
+              "busy": 5.67,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 5,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 8
+            }
+          },
+          {
+            "t": 11.03,
+            "cpu": {
+              "busy": 5.62,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 5,
+              "idle in transaction Client:ClientRead": 9
+            }
+          },
+          {
+            "t": 12.03,
+            "cpu": {
+              "busy": 5.62,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 4,
+              "active IO:DataFileRead": 1,
+              "active IO:DataFileWrite": 1,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 13.03,
+            "cpu": {
+              "busy": 5.65,
+              "iowait": 0.01,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 3,
+              "active IO:DataFileRead": 1,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 14.03,
+            "cpu": {
+              "busy": 5.48,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 6,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 15.03,
+            "cpu": {
+              "busy": 5.43,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 1,
+              "active IO:DataFileRead": 1,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 16.03,
+            "cpu": {
+              "busy": 5.56,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 6,
+              "idle in transaction Client:ClientRead": 7
+            }
+          },
+          {
+            "t": 17.03,
+            "cpu": {
+              "busy": 5.41,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 5,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 18.04,
+            "cpu": {
+              "busy": 5.5,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 4,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 19.04,
+            "cpu": {
+              "busy": 5.47,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 3,
+              "idle in transaction Client:ClientRead": 13
+            }
+          },
+          {
+            "t": 20.04,
+            "cpu": {
+              "busy": 5.57,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 7,
+              "idle in transaction Client:ClientRead": 2
+            }
+          },
+          {
+            "t": 21.04,
+            "cpu": {
+              "busy": 5.42,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 6,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 3
+            }
+          },
+          {
+            "t": 22.04,
+            "cpu": {
+              "busy": 5.52,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 6,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 23.04,
+            "cpu": {
+              "busy": 5.52,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 6,
+              "active IO:DataFileRead": 1,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 24.04,
+            "cpu": {
+              "busy": 5.45,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 5,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 25.05,
+            "cpu": {
+              "busy": 5.43,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 4,
+              "idle in transaction Client:ClientRead": 8
+            }
+          },
+          {
+            "t": 26.05,
+            "cpu": {
+              "busy": 5.4,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 8,
+              "idle in transaction Client:ClientRead": 4
+            }
+          },
+          {
+            "t": 27.05,
+            "cpu": {
+              "busy": 5.39,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 6,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 28.05,
+            "cpu": {
+              "busy": 5.42,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 5,
+              "idle in transaction Client:ClientRead": 7
+            }
+          },
+          {
+            "t": 29.05,
+            "cpu": {
+              "busy": 5.49,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 6,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 30.05,
+            "cpu": {
+              "busy": 5.42,
+              "iowait": 0.0,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "idle in transaction Client:ClientRead": 6
+            }
+          }
+        ]
+      },
+      "gate": {
+        "requests": 58472,
+        "queued": 15746,
+        "queued_share": 0.269,
+        "unserved": 0,
+        "wait_p50_ms": 64.23,
+        "wait_p95_ms": 105.43,
+        "wait_p99_ms": 116.47,
+        "wait_max_ms": 192.69,
+        "wait_p95_ms_all": 97.52,
+        "processes": 16,
+        "processes_missing": 0
+      },
+      "pool_size": 4
+    },
+    {
+      "server_processes": 16,
+      "scenario": "search",
+      "pool_size": 10,
+      "skipped": "16 x 10 connections and 10 spare exceed max_connections 100"
+    },
+    {
+      "server_processes": 16,
+      "scenario": "write",
+      "clients": 64,
+      "mode": "closed",
+      "ops_per_s": 906.2,
+      "requests_per_s": 1812.4,
+      "p50_ms": 27.34,
+      "p95_ms": 280.93,
+      "p99_ms": 314.38,
+      "mean_ms": 70.2,
+      "errors": 0,
+      "workers_cpus": {
+        "48469": {
+          "cpus": "0-27",
+          "pinned": false,
+          "reason": "off"
+        },
+        "48463": {
+          "cpus": "0-27",
+          "pinned": false,
+          "reason": "off"
+        }
+      },
+      "server_cpu_cores": 10.79,
+      "server_cpu_detail": {
+        "user_s": 8.45,
+        "system_s": 2.34,
+        "voluntary_switches": 74335.67,
+        "involuntary_switches": 65.42
+      },
+      "load_generator_cpu_cores": 1.5,
+      "database": {
+        "samples": 30,
+        "interval_s": 1.0,
+        "cpu_busy_cores_mean": 4.52,
+        "cpu_busy_cores_max": 4.79,
+        "cpu_iowait_cores_mean": 0.12,
+        "cpu_steal_cores_mean": 0.0,
+        "cpus": 8,
+        "backends_mean": {
+          "idle in transaction Client:ClientRead": 7.73,
+          "active CPU": 2.67,
+          "active Client:ClientRead": 1.53,
+          "active LWLock:WALWrite": 0.87,
+          "idle in transaction -": 0.8,
+          "active IO:WalSync": 0.3,
+          "active IO:DataFileTruncate": 0.13,
+          "active IO:WalInitWrite": 0.07,
+          "active IO:DataFileExtend": 0.07,
+          "active IO:WalWrite": 0.03,
+          "idle in transaction LWLock:WALWrite": 0.03,
+          "idle in transaction IO:WalSync": 0.03,
+          "active IO:DataFileWrite": 0.03
+        },
+        "seconds": [
+          {
+            "t": 1.01,
+            "cpu": {
+              "busy": 4.79,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 3,
+              "idle in transaction Client:ClientRead": 11
+            }
+          },
+          {
+            "t": 2.01,
+            "cpu": {
+              "busy": 4.57,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 5,
+              "active IO:DataFileTruncate": 1,
+              "idle in transaction -": 2,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 3.01,
+            "cpu": {
+              "busy": 4.42,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 4,
+              "active IO:WalWrite": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 4.01,
+            "cpu": {
+              "busy": 4.63,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 1,
+              "idle in transaction Client:ClientRead": 8
+            }
+          },
+          {
+            "t": 5.02,
+            "cpu": {
+              "busy": 4.56,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 4,
+              "active IO:WalSync": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 8
+            }
+          },
+          {
+            "t": 6.02,
+            "cpu": {
+              "busy": 4.66,
+              "iowait": 0.11,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 4,
+              "idle in transaction -": 2,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 7.02,
+            "cpu": {
+              "busy": 4.61,
+              "iowait": 0.11,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 2,
+              "active IO:WalSync": 1,
+              "idle in transaction -": 3,
+              "idle in transaction Client:ClientRead": 7,
+              "idle in transaction LWLock:WALWrite": 1
+            }
+          },
+          {
+            "t": 8.02,
+            "cpu": {
+              "busy": 4.53,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 3,
+              "active CPU": 2,
+              "active IO:WalSync": 1,
+              "active LWLock:WALWrite": 2,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 9
+            }
+          },
+          {
+            "t": 9.02,
+            "cpu": {
+              "busy": 4.56,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 3,
+              "active IO:WalSync": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 11
+            }
+          },
+          {
+            "t": 10.02,
+            "cpu": {
+              "busy": 4.46,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 2,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 10
+            }
+          },
+          {
+            "t": 11.02,
+            "cpu": {
+              "busy": 4.56,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 3,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 6
+            }
+          },
+          {
+            "t": 12.03,
+            "cpu": {
+              "busy": 4.41,
+              "iowait": 0.11,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 3,
+              "active IO:DataFileTruncate": 1,
+              "idle in transaction -": 2,
+              "idle in transaction Client:ClientRead": 10
+            }
+          },
+          {
+            "t": 13.03,
+            "cpu": {
+              "busy": 4.56,
+              "iowait": 0.13,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 5,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 3,
+              "idle in transaction IO:WalSync": 1
+            }
+          },
+          {
+            "t": 14.03,
+            "cpu": {
+              "busy": 4.5,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 2,
+              "active IO:WalInitWrite": 1,
+              "idle in transaction Client:ClientRead": 12
+            }
+          },
+          {
+            "t": 15.03,
+            "cpu": {
+              "busy": 4.21,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active IO:DataFileExtend": 1,
+              "idle in transaction Client:ClientRead": 4
+            }
+          },
+          {
+            "t": 16.03,
+            "cpu": {
+              "busy": 4.34,
+              "iowait": 0.13,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 3,
+              "active CPU": 2,
+              "active IO:DataFileExtend": 1,
+              "active IO:WalSync": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 10
+            }
+          },
+          {
+            "t": 17.03,
+            "cpu": {
+              "busy": 4.01,
+              "iowait": 0.13,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 1
+            }
+          },
+          {
+            "t": 18.04,
+            "cpu": {
+              "busy": 4.29,
+              "iowait": 0.11,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 3,
+              "active CPU": 3,
+              "idle in transaction Client:ClientRead": 8
+            }
+          },
+          {
+            "t": 19.04,
+            "cpu": {
+              "busy": 4.45,
+              "iowait": 0.11,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active IO:WalInitWrite": 1,
+              "active LWLock:WALWrite": 21,
+              "idle in transaction Client:ClientRead": 2
+            }
+          },
+          {
+            "t": 20.04,
+            "cpu": {
+              "busy": 4.49,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 2,
+              "active IO:DataFileTruncate": 1,
+              "active IO:WalSync": 1,
+              "idle in transaction Client:ClientRead": 10
+            }
+          },
+          {
+            "t": 21.04,
+            "cpu": {
+              "busy": 4.31,
+              "iowait": 0.11,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 4,
+              "active IO:WalSync": 1,
+              "active LWLock:WALWrite": 3,
+              "idle in transaction Client:ClientRead": 9
+            }
+          },
+          {
+            "t": 22.04,
+            "cpu": {
+              "busy": 4.69,
+              "iowait": 0.11,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 2,
+              "active IO:DataFileWrite": 1,
+              "idle in transaction Client:ClientRead": 8
+            }
+          },
+          {
+            "t": 23.04,
+            "cpu": {
+              "busy": 4.44,
+              "iowait": 0.13,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 3,
+              "active CPU": 3,
+              "active IO:WalSync": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 9
+            }
+          },
+          {
+            "t": 24.04,
+            "cpu": {
+              "busy": 4.64,
+              "iowait": 0.14,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 3,
+              "active CPU": 4,
+              "active IO:WalSync": 1,
+              "idle in transaction -": 2,
+              "idle in transaction Client:ClientRead": 7
+            }
+          },
+          {
+            "t": 25.05,
+            "cpu": {
+              "busy": 4.63,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 1,
+              "active IO:DataFileTruncate": 1,
+              "idle in transaction Client:ClientRead": 15
+            }
+          },
+          {
+            "t": 26.05,
+            "cpu": {
+              "busy": 4.59,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 3,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 10
+            }
+          },
+          {
+            "t": 27.05,
+            "cpu": {
+              "busy": 4.54,
+              "iowait": 0.11,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 5,
+              "active CPU": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 9
+            }
+          },
+          {
+            "t": 28.05,
+            "cpu": {
+              "busy": 4.75,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 5,
+              "active CPU": 5,
+              "idle in transaction -": 2,
+              "idle in transaction Client:ClientRead": 5
+            }
+          },
+          {
+            "t": 29.05,
+            "cpu": {
+              "busy": 4.57,
+              "iowait": 0.14,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 4,
+              "idle in transaction Client:ClientRead": 10
+            }
+          },
+          {
+            "t": 30.05,
+            "cpu": {
+              "busy": 4.78,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 2,
+              "idle in transaction Client:ClientRead": 3
+            }
+          }
+        ]
+      },
+      "gate": {
+        "requests": 54846,
+        "queued": 17536,
+        "queued_share": 0.32,
+        "unserved": 0,
+        "wait_p50_ms": 43.77,
+        "wait_p95_ms": 144.25,
+        "wait_p99_ms": 167.46,
+        "wait_max_ms": 228.11,
+        "wait_p95_ms_all": 124.05,
+        "processes": 16,
+        "processes_missing": 0
+      },
+      "pool_size": 2
+    },
+    {
+      "server_processes": 16,
+      "scenario": "write",
+      "clients": 64,
+      "mode": "closed",
+      "ops_per_s": 1005.6,
+      "requests_per_s": 2011.2,
+      "p50_ms": 34.54,
+      "p95_ms": 246.61,
+      "p99_ms": 297.55,
+      "mean_ms": 63.36,
+      "errors": 0,
+      "workers_cpus": {
+        "48688": {
+          "cpus": "0-27",
+          "pinned": false,
+          "reason": "off"
+        }
+      },
+      "server_cpu_cores": 10.78,
+      "server_cpu_detail": {
+        "user_s": 7.9,
+        "system_s": 2.87,
+        "voluntary_switches": 149305.28,
+        "involuntary_switches": 66.95
+      },
+      "load_generator_cpu_cores": 1.71,
+      "database": {
+        "samples": 30,
+        "interval_s": 1.0,
+        "cpu_busy_cores_mean": 5.52,
+        "cpu_busy_cores_max": 5.79,
+        "cpu_iowait_cores_mean": 0.11,
+        "cpu_steal_cores_mean": 0.0,
+        "cpus": 8,
+        "backends_mean": {
+          "idle in transaction Client:ClientRead": 13.2,
+          "active CPU": 3.83,
+          "active Client:ClientRead": 2.3,
+          "idle in transaction -": 0.83,
+          "active LWLock:LockManager": 0.5,
+          "active IO:WalSync": 0.4,
+          "active LWLock:WALWrite": 0.27,
+          "active IO:DataFileTruncate": 0.13,
+          "active LWLock:LockFastPath": 0.1,
+          "idle in transaction IO:DataFileTruncate": 0.07,
+          "active IO:DataFileExtend": 0.07,
+          "active IO:DataFileRead": 0.07,
+          "active IO:WalWrite": 0.03,
+          "idle in transaction LWLock:WALWrite": 0.03,
+          "active IO:DataFileWrite": 0.03,
+          "active LWLock:BufferMapping": 0.03
+        },
+        "seconds": [
+          {
+            "t": 1.01,
+            "cpu": {
+              "busy": 5.46,
+              "iowait": 0.08,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 4,
+              "active CPU": 5,
+              "idle in transaction Client:ClientRead": 17
+            }
+          },
+          {
+            "t": 2.01,
+            "cpu": {
+              "busy": 5.52,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 2,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 19,
+              "idle in transaction IO:DataFileTruncate": 1
+            }
+          },
+          {
+            "t": 3.01,
+            "cpu": {
+              "busy": 5.56,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 4,
+              "active IO:DataFileTruncate": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 15
+            }
+          },
+          {
+            "t": 4.01,
+            "cpu": {
+              "busy": 5.79,
+              "iowait": 0.09,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 7,
+              "active IO:DataFileTruncate": 1,
+              "active IO:WalSync": 1,
+              "idle in transaction Client:ClientRead": 15
+            }
+          },
+          {
+            "t": 5.02,
+            "cpu": {
+              "busy": 5.58,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 3,
+              "active IO:DataFileTruncate": 1,
+              "active IO:WalSync": 1,
+              "idle in transaction Client:ClientRead": 16
+            }
+          },
+          {
+            "t": 6.02,
+            "cpu": {
+              "busy": 5.44,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 5,
+              "idle in transaction Client:ClientRead": 11
+            }
+          },
+          {
+            "t": 7.02,
+            "cpu": {
+              "busy": 5.56,
+              "iowait": 0.11,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 5,
+              "active IO:DataFileExtend": 1,
+              "active LWLock:LockManager": 13,
+              "idle in transaction -": 2,
+              "idle in transaction Client:ClientRead": 3
+            }
+          },
+          {
+            "t": 8.02,
+            "cpu": {
+              "busy": 5.09,
+              "iowait": 0.12,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 5,
+              "active IO:DataFileExtend": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 17
+            }
+          },
+          {
+            "t": 9.02,
+            "cpu": {
+              "busy": 5.76,
+              "iowait": 0.11,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 3,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 16
+            }
+          },
+          {
+            "t": 10.02,
+            "cpu": {
+              "busy": 5.46,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 4,
+              "active IO:WalSync": 1,
+              "active LWLock:WALWrite": 1,
+              "idle in transaction -": 2,
+              "idle in transaction Client:ClientRead": 11
+            }
+          },
+          {
+            "t": 11.03,
+            "cpu": {
+              "busy": 5.7,
+              "iowait": 0.11,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 6,
+              "active CPU": 3,
+              "active IO:DataFileTruncate": 1,
+              "active IO:WalSync": 1,
+              "active LWLock:LockFastPath": 3,
+              "idle in transaction -": 2,
+              "idle in transaction Client:ClientRead": 14
+            }
+          },
+          {
+            "t": 12.03,
+            "cpu": {
+              "busy": 5.41,
+              "iowait": 0.11,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 5,
+              "active CPU": 2,
+              "active IO:WalSync": 1,
+              "active LWLock:WALWrite": 1,
+              "idle in transaction Client:ClientRead": 17
+            }
+          },
+          {
+            "t": 13.03,
+            "cpu": {
+              "busy": 5.44,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 4,
+              "active CPU": 6,
+              "idle in transaction -": 2,
+              "idle in transaction Client:ClientRead": 9
+            }
+          },
+          {
+            "t": 14.03,
+            "cpu": {
+              "busy": 5.38,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 5,
+              "idle in transaction Client:ClientRead": 11
+            }
+          },
+          {
+            "t": 15.03,
+            "cpu": {
+              "busy": 5.62,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 3,
+              "active IO:WalWrite": 1,
+              "idle in transaction Client:ClientRead": 18
+            }
+          },
+          {
+            "t": 16.03,
+            "cpu": {
+              "busy": 5.39,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 3,
+              "active CPU": 1,
+              "active IO:WalSync": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 15,
+              "idle in transaction LWLock:WALWrite": 1
+            }
+          },
+          {
+            "t": 17.03,
+            "cpu": {
+              "busy": 5.53,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active CPU": 4,
+              "active IO:DataFileRead": 1,
+              "active IO:WalSync": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 16
+            }
+          },
+          {
+            "t": 18.04,
+            "cpu": {
+              "busy": 5.48,
+              "iowait": 0.09,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 2
+            }
+          },
+          {
+            "t": 19.04,
+            "cpu": {
+              "busy": 5.64,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 4,
+              "active CPU": 5,
+              "active IO:WalSync": 1,
+              "active LWLock:WALWrite": 2,
+              "idle in transaction -": 2,
+              "idle in transaction Client:ClientRead": 15
+            }
+          },
+          {
+            "t": 20.04,
+            "cpu": {
+              "busy": 5.69,
+              "iowait": 0.09,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 2,
+              "active IO:DataFileWrite": 1,
+              "idle in transaction Client:ClientRead": 19
+            }
+          },
+          {
+            "t": 21.04,
+            "cpu": {
+              "busy": 5.5,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 3,
+              "active CPU": 8,
+              "active IO:WalSync": 1,
+              "idle in transaction Client:ClientRead": 12
+            }
+          },
+          {
+            "t": 22.04,
+            "cpu": {
+              "busy": 5.41,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 3,
+              "active CPU": 3,
+              "active IO:WalSync": 1,
+              "active LWLock:BufferMapping": 1,
+              "idle in transaction Client:ClientRead": 15
+            }
+          },
+          {
+            "t": 23.04,
+            "cpu": {
+              "busy": 5.7,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 4,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 7
+            }
+          },
+          {
+            "t": 24.04,
+            "cpu": {
+              "busy": 5.36,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 2,
+              "idle in transaction -": 2,
+              "idle in transaction Client:ClientRead": 13
+            }
+          },
+          {
+            "t": 25.05,
+            "cpu": {
+              "busy": 5.71,
+              "iowait": 0.09,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 4,
+              "active CPU": 8,
+              "active IO:DataFileRead": 1,
+              "idle in transaction Client:ClientRead": 10
+            }
+          },
+          {
+            "t": 26.05,
+            "cpu": {
+              "busy": 5.39,
+              "iowait": 0.17,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 3,
+              "active CPU": 5,
+              "idle in transaction Client:ClientRead": 12,
+              "idle in transaction IO:DataFileTruncate": 1
+            }
+          },
+          {
+            "t": 27.05,
+            "cpu": {
+              "busy": 5.49,
+              "iowait": 0.11,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 2,
+              "active CPU": 2,
+              "idle in transaction Client:ClientRead": 14
+            }
+          },
+          {
+            "t": 28.05,
+            "cpu": {
+              "busy": 5.46,
+              "iowait": 0.1,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 4,
+              "active CPU": 4,
+              "active IO:WalSync": 1,
+              "active LWLock:LockManager": 2,
+              "active LWLock:WALWrite": 1,
+              "idle in transaction -": 3,
+              "idle in transaction Client:ClientRead": 15
+            }
+          },
+          {
+            "t": 29.05,
+            "cpu": {
+              "busy": 5.67,
+              "iowait": 0.14,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 1,
+              "active CPU": 4,
+              "active IO:WalSync": 1,
+              "active LWLock:WALWrite": 3,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 17
+            }
+          },
+          {
+            "t": 30.05,
+            "cpu": {
+              "busy": 5.44,
+              "iowait": 0.15,
+              "steal": 0.0,
+              "cpus": 8
+            },
+            "waits": {
+              "active Client:ClientRead": 6,
+              "active CPU": 1,
+              "idle in transaction -": 1,
+              "idle in transaction Client:ClientRead": 5
+            }
+          }
+        ]
+      },
+      "gate": {
+        "requests": 60730,
+        "queued": 15979,
+        "queued_share": 0.263,
+        "unserved": 0,
+        "wait_p50_ms": 37.62,
+        "wait_p95_ms": 122.88,
+        "wait_p99_ms": 150.51,
+        "wait_max_ms": 214.53,
+        "wait_p95_ms_all": 97.41,
+        "processes": 16,
+        "processes_missing": 0
+      },
+      "pool_size": 4
+    },
+    {
+      "server_processes": 16,
+      "scenario": "write",
+      "pool_size": 10,
+      "skipped": "16 x 10 connections and 10 spare exceed max_connections 100"
+    }
+  ],
+  "max_connections": 100
+}

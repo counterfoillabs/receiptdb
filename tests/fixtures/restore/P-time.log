@@ -1,0 +1,27 @@
+
+PostgreSQL Database directory appears to contain a database; Skipping initialization
+
+2026-11-25 22:47:50.486 UTC [1] LOG:  starting PostgreSQL 17.11 (Debian 17.11-1.pgdg12+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-11-25 22:47:50.487 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-11-25 22:47:50.487 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-11-25 22:47:50.489 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-11-25 22:47:50.492 UTC [29] LOG:  database system was interrupted; last known up at 2026-11-25 22:47:37 UTC
+cp: cannot stat '/m509/archive/00000002.history': No such file or directory
+2026-11-25 22:47:50.549 UTC [29] LOG:  starting backup recovery with redo LSN 0/3000028, checkpoint LSN 0/3000080, on timeline ID 1
+2026-11-25 22:47:50.564 UTC [29] LOG:  restored log file "000000010000000000000003" from archive
+2026-11-25 22:47:50.577 UTC [29] LOG:  starting point-in-time recovery to 2026-11-25 22:47:42.474263+00
+2026-11-25 22:47:50.580 UTC [29] LOG:  redo starts at 0/3000028
+2026-11-25 22:47:50.598 UTC [29] LOG:  restored log file "000000010000000000000004" from archive
+2026-11-25 22:47:50.609 UTC [29] LOG:  completed backup recovery with redo LSN 0/3000028 and end LSN 0/3000120
+2026-11-25 22:47:50.609 UTC [29] LOG:  consistent recovery state reached at 0/3000120
+2026-11-25 22:47:50.609 UTC [1] LOG:  database system is ready to accept read-only connections
+2026-11-25 22:47:50.609 UTC [29] LOG:  recovery stopping before commit of transaction 807, time 2026-11-25 22:47:42.529279+00
+2026-11-25 22:47:50.609 UTC [29] LOG:  redo done at 0/40117F0 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.02 s
+2026-11-25 22:47:50.609 UTC [29] LOG:  last completed transaction was at log time 2026-11-25 22:47:42.472705+00
+cp: cannot stat '/m509/archive/00000002.history': No such file or directory
+2026-11-25 22:47:50.613 UTC [29] LOG:  selected new timeline ID: 2
+cp: cannot stat '/m509/archive/00000001.history': No such file or directory
+2026-11-25 22:47:50.631 UTC [29] LOG:  archive recovery complete
+2026-11-25 22:47:50.631 UTC [27] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-11-25 22:47:50.641 UTC [27] LOG:  checkpoint complete: wrote 16 buffers (0.1%); 0 WAL file(s) added, 0 removed, 1 recycled; write=0.002 s, sync=0.002 s, total=0.010 s; sync files=9, longest=0.001 s, average=0.001 s; distance=16453 kB, estimate=16453 kB; lsn=0/40117F0, redo lsn=0/40117F0
+2026-11-25 22:47:50.643 UTC [1] LOG:  database system is ready to accept connections

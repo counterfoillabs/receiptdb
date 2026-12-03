@@ -1,0 +1,320 @@
+{
+  "chunks": 1000000,
+  "k": 10,
+  "queries": 100,
+  "load_s": 190.8,
+  "versions": {
+    "pg": "PostgreSQL 17.11 (Debian 17.11-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit",
+    "pgvector": "0.8.7"
+  },
+  "selectivity": {
+    "levels": {
+      "50%": {
+        "readable_chunks": 500000,
+        "no index (exact)": {
+          "p50_ms": 101.41,
+          "p95_ms": 106.11,
+          "recall@10": 1.0,
+          "ci95": 0.0,
+          "queries": 20
+        },
+        "path": "HNSW, iterative scan",
+        "HNSW present": {
+          "p50_ms": 4.1,
+          "p95_ms": 4.94,
+          "recall@10": 0.979,
+          "ci95": 0.021,
+          "queries": 100
+        },
+        "meta filter instead": {
+          "path": "HNSW, iterative scan",
+          "p50_ms": 4.1,
+          "p95_ms": 4.78,
+          "recall@10": 0.979,
+          "ci95": 0.021,
+          "queries": 100
+        }
+      },
+      "10%": {
+        "readable_chunks": 100000,
+        "no index (exact)": {
+          "p50_ms": 206.86,
+          "p95_ms": 212.48,
+          "recall@10": 0.99,
+          "ci95": 0.013,
+          "queries": 20
+        },
+        "path": "HNSW, iterative scan",
+        "HNSW present": {
+          "p50_ms": 4.52,
+          "p95_ms": 5.54,
+          "recall@10": 0.977,
+          "ci95": 0.021,
+          "queries": 100
+        },
+        "meta filter instead": {
+          "path": "HNSW, iterative scan",
+          "p50_ms": 5.04,
+          "p95_ms": 5.83,
+          "recall@10": 0.977,
+          "ci95": 0.021,
+          "queries": 100
+        }
+      },
+      "1%": {
+        "readable_chunks": 10000,
+        "no index (exact)": {
+          "p50_ms": 336.06,
+          "p95_ms": 349.85,
+          "recall@10": 1.0,
+          "ci95": 0.0,
+          "queries": 20
+        },
+        "path": "HNSW, iterative scan",
+        "HNSW present": {
+          "p50_ms": 14.05,
+          "p95_ms": 23.63,
+          "recall@10": 0.971,
+          "ci95": 0.021,
+          "queries": 100
+        },
+        "meta filter instead": {
+          "path": "HNSW, iterative scan",
+          "p50_ms": 17.6,
+          "p95_ms": 30.79,
+          "recall@10": 0.971,
+          "ci95": 0.021,
+          "queries": 100
+        }
+      },
+      "0.1%": {
+        "readable_chunks": 1000,
+        "no index (exact)": {
+          "p50_ms": 28.55,
+          "p95_ms": 30.89,
+          "recall@10": 1.0,
+          "ci95": 0.0,
+          "queries": 20
+        },
+        "path": "filter-first exact",
+        "HNSW present": {
+          "p50_ms": 28.42,
+          "p95_ms": 30.32,
+          "recall@10": 0.999,
+          "ci95": 0.002,
+          "queries": 100
+        },
+        "meta filter instead": {
+          "path": "filter-first exact",
+          "p50_ms": 9.7,
+          "p95_ms": 10.31,
+          "recall@10": 0.999,
+          "ci95": 0.002,
+          "queries": 100
+        }
+      },
+      "0.01%": {
+        "readable_chunks": 100,
+        "no index (exact)": {
+          "p50_ms": 18.8,
+          "p95_ms": 24.38,
+          "recall@10": 1.0,
+          "ci95": 0.0,
+          "queries": 20
+        },
+        "path": "filter-first exact",
+        "HNSW present": {
+          "p50_ms": 18.5,
+          "p95_ms": 21.49,
+          "recall@10": 1.0,
+          "ci95": 0.0,
+          "queries": 100
+        },
+        "meta filter instead": {
+          "path": "filter-first exact",
+          "p50_ms": 1.93,
+          "p95_ms": 2.09,
+          "recall@10": 1.0,
+          "ci95": 0.0,
+          "queries": 100
+        }
+      }
+    },
+    "no index, reads everything (exact)": {
+      "p50_ms": 102.07,
+      "p95_ms": 106.35
+    },
+    "no index, reads everything (exact), jit off": {
+      "p50_ms": 103.09,
+      "p95_ms": 104.82
+    },
+    "index": {
+      "model": "bench@384",
+      "vectors": 1000000,
+      "dim": 384,
+      "m": 24,
+      "ef_construction": 128,
+      "ef_search": 400,
+      "maintenance_work_mem": null,
+      "state": "ready",
+      "replaced": false,
+      "build_s": 155.1
+    },
+    "HNSW, reads everything": {
+      "p50_ms": 4.0,
+      "p95_ms": 4.83,
+      "recall@10": 0.978,
+      "ci95": 0.02,
+      "queries": 100
+    }
+  },
+  "shapes": {
+    "caller in 1 groups (reads 1%)": {
+      "p50_ms": 14.46,
+      "p95_ms": 24.21
+    },
+    "caller in 100 groups (reads 1%)": {
+      "p50_ms": 16.75,
+      "p95_ms": 28.59
+    },
+    "caller in 1000 groups (reads 1%)": {
+      "p50_ms": 41.87,
+      "p95_ms": 76.74
+    },
+    "Zipf group, largest": {
+      "readable_chunks": 175300,
+      "p50_ms": 4.22,
+      "p95_ms": 4.69,
+      "recall@10": 0.984,
+      "ci95": 0.012,
+      "queries": 50
+    },
+    "Zipf group, median": {
+      "readable_chunks": 200,
+      "p50_ms": 20.67,
+      "p95_ms": 23.07,
+      "recall@10": 0.996,
+      "ci95": 0.005,
+      "queries": 50
+    },
+    "Zipf group, small": {
+      "readable_chunks": 60,
+      "p50_ms": 18.25,
+      "p95_ms": 25.66,
+      "recall@10": 1.0,
+      "ci95": 0.0,
+      "queries": 50
+    },
+    "small tenant (1,000 chunks) next to 19 others and the large one": {
+      "p50_ms": 6.53,
+      "p95_ms": 7.55
+    },
+    "large tenant (1,000,000 chunks), same caller": {
+      "p50_ms": 5.39,
+      "p95_ms": 7.85
+    },
+    "listings": {
+      "first page of 50_ms": 0.94,
+      "page of 50 after 1,000,000 records_ms": 1.23,
+      "a document with 41 records, newest 50_ms": 1.08
+    },
+    "lineage depth 50": {
+      "derive_ms_p50": 1.41,
+      "derive_ms_at_depth": 1.58,
+      "explain_ms": 2.89,
+      "lineage_ms": 1.98,
+      "retract_root_ms": 7.62,
+      "retracted": 51
+    },
+    "fan-out 1,000,000": {
+      "descendants": 2000000,
+      "load_s": 133.5,
+      "list newest 50 of the document's 2,000,001 records_ms": 0.87,
+      "impact_preview_s": 10.08,
+      "relabel_s": 219.32,
+      "retract, dry run_s": 104.81,
+      "retract_s": 100.08
+    },
+    "large label sets": {
+      "simple (6 readers)": {
+        "records_bytes_per_chunk": 1241,
+        "HNSW, reads 10%": {
+          "p50_ms": 3.6,
+          "p95_ms": 4.26
+        }
+      },
+      "large (106 readers, 10 egress destinations, 20 subjects)": {
+        "records_bytes_per_chunk": 3768,
+        "HNSW, reads 10%": {
+          "p50_ms": 4.34,
+          "p95_ms": 5.11
+        }
+      }
+    }
+  },
+  "provenance tax": {
+    "chunks": 1000000,
+    "storage": {
+      "plain pgvector": {
+        "bytes_per_chunk": 4136,
+        "index_bytes_per_chunk": 2087,
+        "GB_per_1M_chunks": 4.14
+      },
+      "ReceiptDB": {
+        "bytes_per_chunk": 3556,
+        "by_table_bytes_per_chunk": {
+          "records": 1131,
+          "edges": 249,
+          "vectors": 2176
+        },
+        "GB_per_1M_chunks": 3.56
+      },
+      "note": "RAM to keep the working set cached is roughly the vectors' HNSW index plus the rows a search touches; GB_per_1M_chunks is the whole footprint, an upper bound"
+    },
+    "load": {
+      "plain pgvector COPY_s": 79.2,
+      "plain pgvector HNSW build_s": 258.3,
+      "ReceiptDB HNSW build_s": 155.1
+    },
+    "search": {
+      "plain pgvector, no filter": {
+        "p50_ms": 2.97,
+        "p95_ms": 3.49,
+        "recall@10": 0.986,
+        "ci95": 0.02,
+        "queries": 100
+      },
+      "ReceiptDB, reads everything": {
+        "p50_ms": 4.9,
+        "p95_ms": 5.89,
+        "recall@10": 0.978,
+        "ci95": 0.02,
+        "queries": 100
+      },
+      "plain pgvector, readers filter 1%": {
+        "p50_ms": 8.7,
+        "p95_ms": 16.77,
+        "recall@10": 0.975,
+        "ci95": 0.021,
+        "queries": 100
+      },
+      "ReceiptDB, reads 1%": {
+        "p50_ms": 15.4,
+        "p95_ms": 29.23,
+        "recall@10": 0.971,
+        "ci95": 0.021,
+        "queries": 100
+      }
+    },
+    "write path": {
+      "plain pgvector": {
+        "ms_per_chunk": 0.107,
+        "WAL_bytes_per_chunk": 1770
+      },
+      "ReceiptDB derive_many": {
+        "ms_per_chunk": 0.185,
+        "WAL_bytes_per_chunk": 5539
+      }
+    }
+  }
+}

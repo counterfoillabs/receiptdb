@@ -1,0 +1,64 @@
+# ReceiptDB quick-start kit: PostgreSQL + pgvector and the ReceiptDB API.
+# Run ./setup.sh once, then: docker compose up -d
+name: receiptdb-quickstart   # not the clone's own stack (make up, make demo: the directory's name), so the two never share a container or volume
+
+services:
+  postgres:
+    # By digest, the one CI's tests run (.github/service-images.txt; tests/test_lockfile.py keeps the two equal): a
+    # tag can be moved to other code by whoever holds the repository, and this database holds every record (GB-20).
+    image: pgvector/pgvector:pg17@sha256:7d0a41464797aeb9862dfdc0bbf1526b82cfd324cdd8036df19e3545f4a9ccb8
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: receipt
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run ./setup.sh first}
+      POSTGRES_DB: receipt
+    # HNSW index builds use shared memory; Docker's 64 MB default is too small.
+    shm_size: 1gb
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # This machine only, for the Python library (LangChain/LlamaIndex stores that connect directly).
+      - "127.0.0.1:${RECEIPTDB_PG_PORT:-54329}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U receipt -d receipt"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    image: ${RECEIPTDB_IMAGE:?run ./setup.sh first}:${RECEIPTDB_VERSION:?run ./setup.sh first}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:        # every RECEIPTDB_* setting in .env reaches the server (docs/configuration.md)
+      - path: .env
+        required: false
+    environment:
+      RECEIPTDB_DSN: postgresql://receipt:${POSTGRES_PASSWORD}@postgres:5432/receipt
+      RECEIPTDB_API_KEY: ${RECEIPTDB_API_KEY:?run ./setup.sh first}
+      RECEIPTDB_SCAN: ${RECEIPTDB_SCAN:-heuristics}
+      RECEIPTDB_WORKERS: ${RECEIPTDB_WORKERS:-1}   # server processes, one per vCPU (docs/ops/scaling.md, "Sizing")
+      # Build the search index in the background once there's enough to search (production
+      # deployments usually run `receipt index build` as a setup step instead; docs/ops/scaling.md).
+      RECEIPTDB_AUTO_INDEX: ${RECEIPTDB_AUTO_INDEX:-on}
+      # Your model and embedder (docs/configuration.md, "The model"): e.g. RECEIPTDB_MODEL=ollama:llama3.3
+      # and RECEIPTDB_EMBED_MODEL=ollama:nomic-embed-text with RECEIPTDB_MODEL_BASE_URL=http://host.docker.internal:11434/v1.
+      # An embedder switches on the MCP endpoint at /mcp for your agents; the /v1/memory endpoints also need
+      # RECEIPTDB_MEMORY_MODEL (the model that extracts memories, e.g. the same as RECEIPTDB_MODEL).
+      RECEIPTDB_MODEL: ${RECEIPTDB_MODEL:-}
+      RECEIPTDB_MEMORY_MODEL: ${RECEIPTDB_MEMORY_MODEL:-}
+      RECEIPTDB_MODEL_BASE_URL: ${RECEIPTDB_MODEL_BASE_URL:-}
+      RECEIPTDB_MODEL_API_KEY: ${RECEIPTDB_MODEL_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      RECEIPTDB_EMBED_MODEL: ${RECEIPTDB_EMBED_MODEL:-}
+      RECEIPTDB_MCP_PRINCIPALS: ${RECEIPTDB_MCP_PRINCIPALS:-}
+      RECEIPTDB_MCP_DESTINATION: ${RECEIPTDB_MCP_DESTINATION:-}
+    extra_hosts:   # host.docker.internal on Linux too (Docker Desktop defines it): a model or embedder on this machine
+      - "host.docker.internal:host-gateway"
+    ports:
+      # This machine only. To reach it from elsewhere, put it behind TLS (see docs/ops/security.md).
+      - "127.0.0.1:${RECEIPTDB_PORT:-8321}:8321"
+
+volumes:
+  pgdata:

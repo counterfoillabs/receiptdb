@@ -1,0 +1,30 @@
+# The OpenTelemetry Collector of the SIEM export's contract tests (tests/test_siem.py, roadmap M3-22): its Splunk HEC
+# receiver is the Splunk-compatible collector, with OTLP over HTTP and RFC 5424 syslog over TCP beside it. Each
+# receiver writes what it accepted to a file of its own in /out, which the tests read (RECEIPTDB_TEST_COLLECTOR_DIR).
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+  splunk_hec:
+    endpoint: 0.0.0.0:8088
+  syslog/tcp:
+    protocol: rfc5424
+    enable_octet_counting: true
+    tcp:
+      listen_address: 0.0.0.0:6514
+exporters:
+  file/otlp:
+    path: /out/otlp.jsonl
+    flush_interval: 100ms
+  file/hec:
+    path: /out/hec.jsonl
+    flush_interval: 100ms
+  file/syslog:
+    path: /out/syslog.jsonl
+    flush_interval: 100ms
+service:
+  pipelines:
+    logs/otlp: {receivers: [otlp], exporters: [file/otlp]}
+    logs/hec: {receivers: [splunk_hec], exporters: [file/hec]}
+    logs/syslog: {receivers: [syslog/tcp], exporters: [file/syslog]}

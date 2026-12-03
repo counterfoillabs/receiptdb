@@ -1,0 +1,12 @@
+-- 1.0: the ACL index keeps its pending list again (M5-43, perf P24), undoing 0026's `fastupdate = off`. Measured at
+-- 1M records (bench/results/2026-11-01-m5-43): with the list a load took 13% less time and wrote 47% less WAL, and its
+-- settle checkpoint 1.3 s rather than 137 s, every search reading most of the corpus within 3%; the filter-first exact
+-- searches at 0.1% and 0.01% of the corpus +8% and +12% (about 2.5 ms). What 0026 was for, a restricted search right after
+-- a bulk write reading the unmerged list (47% to 180% slower on a small index), is kept by the product instead: each
+-- batch write merges the list when it ends (`Ledger._merge_acl_pending_list`), and a single write's few entries wait
+-- for the next batch, the insert that passes `gin_pending_list_limit` (4 MB), or a vacuum.
+-- Locks: ALTER INDEX takes an ACCESS EXCLUSIVE lock on `records_acl_principals_idx` (not on `records`) until this
+-- migration commits: a catalogue update, brief, with nothing to merge (the list is empty while `fastupdate` is off).
+-- While it waits for running statements on `records` (at most LOCK_TRY), inserts into `records` and the searches that
+-- would plan with the index wait behind it. Safe to run again from its start.
+ALTER INDEX records_acl_principals_idx SET (fastupdate = on);

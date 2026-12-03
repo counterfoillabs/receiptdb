@@ -1,0 +1,34 @@
+# The third-party images CI's python legs and scanners run, pinned by digest: `upstream@sha256:<digest>`, one a line (scripts/ci_services.py).
+# mirror-images.yml copies each to ghcr.io/<owner>/ci-mirror/<path>:<tag> by digest; the legs pull from there (from the
+# upstream by the same digest when the mirror lacks one). Moving a version is a new line here (its digest from
+# `docker buildx imagetools inspect <image> --format '{{json .Manifest.Digest}}'`) and the same tag in ci.yml's steps and
+# GROUPS in scripts/ci_services.py (TOOLS for a scanner); the floating tags (pgvector's pgN, postgres:17-alpine) move only when their digest is.
+# The legs' Postgres (ADR-0004)
+pgvector/pgvector:pg17@sha256:7d0a41464797aeb9862dfdc0bbf1526b82cfd324cdd8036df19e3545f4a9ccb8
+pgvector/pgvector:0.8.2-pg16@sha256:00ba258a66dac104fd5171074a0084462a64a1369d8513f3d0a634e2f24d15bc
+pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
+edoburu/pgbouncer:v1.24.1-p1@sha256:3db3d7223e93af52b4116f642951a1a5fa44702a88c2a59cf7562cac19320c9e
+# Vault (ADR-0029), the SIEM collector (M3-22), Phoenix (M3-07), Marquez and its database (M3-08)
+hashicorp/vault:2.1.1@sha256:47f14a6acb98f48d798a07df7c83f23a6e636e1cf724c5f8ff165cb32667a1e2
+otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1
+arizephoenix/phoenix:version-20.19.0@sha256:d240d8d4e364ee3483ed2de41ec12b760cc90bb0d4c6e2f190388772aba6fe1f
+postgres:17-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
+marquezproject/marquez:0.50.0@sha256:6d8a2c2cdb28a4f6d13f9ca6f8cc055d8312c4dee204ebeb848efdd76e6ab30e
+# The authorization engines (M3-10)
+authzed/spicedb:v1.56.2@sha256:aa96009a0477f8a759149823407d47ad16d1a74390bae3102b3b0b7143502764
+openfga/openfga:v1.21.0@sha256:2113c664a486b5da8d7a2cdab479e0d4e30639c80fd2c000540f645c1dbc1e55
+# The object stores (M4-05)
+cgr.dev/chainguard/minio@sha256:59667194421209c2c1eacbe761e24787e047985c5dfa96b15da9b59fe9b55cd0
+softwaremill/elasticmq-native:1.6.14@sha256:cb9bd988654e26866773d9c4819cec3b8b1a630cc0fb5854fc9f129a667655d5
+fsouza/fake-gcs-server:1.52.3@sha256:666f86b873120818b10a5e68d99401422fcf8b00c1f27fe89599c35236f48b4c
+mcr.microsoft.com/azure-storage/azurite:3.35.0@sha256:647c63a91102a9d8e8000aab803436e1fc85fbb285e7ce830a82ee5d6661cf37
+# The importers' vector stores (M3-16, M4-17)
+qdrant/qdrant:v1.19.1@sha256:12364fe851b9f17356fc88189fc06d1b521262e04659ec7345975b00c9246a10
+cr.weaviate.io/semitechnologies/weaviate:1.39.8@sha256:f6f4a5961f99e8718a02c822ca6a0d65ed3f9c567734419a7b2144933014f13a
+ghcr.io/pinecone-io/pinecone-index:v1.0.0.rc0@sha256:d60708292452e1e1d0740da86f653706a73b3682f302e1f0c18908f59e7ec7e0
+docker.elastic.co/elasticsearch/elasticsearch:9.5.5@sha256:13b4a40bb095774f5fda635e45fd5677cc6a26565e42b24997b0c72b88e75984
+opensearchproject/opensearch:3.9.0@sha256:3b55f6b6249cfdb92b52ee59adc8a266203ba9ef9f5d82544fad6f1af2f3609e
+chromadb/chroma:1.5.9@sha256:1e0b73a187a28757c572acba508c46f48c9e8b0acaf5c20e6d95cdedce1acdf6
+# The secret scanner (M5-04 piece 3), a tool rather than a service (TOOLS in scripts/ci_services.py): scripts/scan-secrets.sh
+# and scripts/export_checks.py run it by `scripts/ci_services.py image zricethezav/gitleaks`
+zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f

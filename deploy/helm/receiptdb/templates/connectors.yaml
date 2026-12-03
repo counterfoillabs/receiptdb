@@ -1,0 +1,66 @@
+{{- /* Enterprise connectors with a change feed: each `connectors:` entry runs
+     `receipt-ee sync … --watch` as a Deployment of one replica. The connector's lock makes a second replica idle, not
+     harmful; Recreate keeps a rollout from running two at once. SIGTERM ends a pass between batches (its items stay
+     dirty for the next process), so the grace period is one batch's write. An entry's `recheck` (always or behind)
+     passes `--recheck` and gives the API pods `connectorSecret`. The watcher touches `--alive-file` at
+     each document, batch and change and every 30 s of a wait; the liveness probe restarts a pass stuck on one call
+     once the file is older than the entry's `livenessSeconds` (default 900). */ -}}
+{{- range .Values.connectors }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "receiptdb.fullname" $ }}-{{ .name }}
+  labels: {{- include "receiptdb.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: connector
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "receiptdb.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: connector
+      receiptdb.io/connector: {{ .name | quote }}
+  template:
+    metadata:
+      labels: {{- include "receiptdb.selectorLabels" $ | nindent 8 }}
+        app.kubernetes.io/component: connector
+        receiptdb.io/connector: {{ .name | quote }}
+      {{- with include "receiptdb.watcherPodAnnotations" $ }}
+      annotations: {{- . | nindent 8 }}
+      {{- end }}
+    spec:
+      terminationGracePeriodSeconds: {{ .terminationGracePeriodSeconds | default 120 }}
+      {{- with include "receiptdb.podBase" $ }}{{- . | nindent 6 }}{{- end }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: {{ .name }}
+          {{- include "receiptdb.containerBase" (dict "root" $ "job" true "sources" true) | nindent 10 }}
+          command:
+            {{- range .args }}
+            - {{ . | quote }}
+            {{- end }}
+            {{- if not (has "--watch" .args) }}
+            - "--watch"
+            {{- end }}
+            {{- if not (has "--alive-file" .args) }}
+            - "--alive-file"
+            - "/tmp/receiptdb-alive"
+            {{- end }}
+            {{- if and .recheck (not (has "--recheck" .args)) }}
+            - "--recheck"
+            - {{ .recheck | quote }}
+            {{- end }}
+          livenessProbe:
+            exec:
+              command: ["python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/receiptdb-alive') > {{ .livenessSeconds | default 900 }})"]
+            initialDelaySeconds: {{ .livenessSeconds | default 900 }}
+            periodSeconds: 60
+            timeoutSeconds: 10
+            failureThreshold: 1
+          {{- with (hasKey . "resources" | ternary .resources $.Values.connectorResources) }}
+          resources: {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

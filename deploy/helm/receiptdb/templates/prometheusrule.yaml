@@ -1,0 +1,331 @@
+{{- if .Values.prometheusRule.enabled }}
+{{- /* Each Community alert links its runbook: the release's own pages unless runbookBaseUrl
+names a mirror. Enterprise's alerts gain theirs with Enterprise 1.0.0. */}}
+{{- $runbooks := default (printf "https://github.com/counterfoillabs/receiptdb/blob/v%s/docs/runbooks" .Chart.AppVersion) .Values.prometheusRule.runbookBaseUrl | trimSuffix "/" }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "receiptdb.fullname" . }}
+  labels:
+    {{- include "receiptdb.labels" . | nindent 4 }}
+    {{- with .Values.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: receiptdb
+      rules:
+        # An Enterprise connector whose copy hasn't been known current for N of its intervals (the clock is
+        # this: a successful pass or a full sync's interleaved pass moves it, parked retractions and a backstop that
+        # didn't complete hold it): permission changes and deletions at the source aren't reaching ReceiptDB.
+        - alert: ReceiptDBConnectorSyncOverdue
+          expr: max by (namespace, tenant, connector) (receiptdb_connector_success_age_seconds / receiptdb_connector_interval_seconds) > {{ .Values.prometheusRule.connectorMissedIntervals }}
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Connector {{ "{{ $labels.connector }}" }} hasn't kept its copy current for over {{ .Values.prometheusRule.connectorMissedIntervals }} of its intervals (tenant {{ "{{ $labels.tenant }}" }})"
+            description: "Revocations and deletions at the source aren't reaching ReceiptDB, or a mass deletion waits for someone. A full sync in progress isn't overdue while its interleaved passes keep applying the feed's changes; parked retractions and a backstop that didn't complete keep it overdue until someone acts: parked_items counts the deletions --retract-limit held back (check the source, then sync once with --retract-limit 1 if they were deleted), and last_full says how the last full sync ended. `GET /v1/status` (queues.connectors) gives the last sync's outcome: failed (its error, or a full sync whose every document failed and none was found unchanged: the embedding service, the quota, the source's read permission), incomplete (the listing was cut short, so nothing was retracted, or a retraction failed, or an incremental pass while the full sync is behind and waiting to be tried again: backstop_due says when) or refused (more documents gone than --retract-limit allows: check the source, then sync once with --retract-limit 1 if they were deleted; or, for an object store, a readers map that would leave more than --unmap-limit to nobody: unmap_refused, fix the map). A sync that never runs shows no outcome: check its schedule."
+        # An Enterprise connector whose every sync for a while has had documents fail: new and
+        # changed content isn't landing, though the syncs count as succeeding (partial).
+        - alert: ReceiptDBConnectorSyncErrors
+          expr: max by (namespace, tenant, connector) (receiptdb_connector_last_sync_items{kind="errors"}) > 0
+          for: {{ .Values.prometheusRule.connectorErrorsFor }}
+          labels:
+            severity: warning
+          annotations:
+            summary: "Connector {{ "{{ $labels.connector }}" }}'s syncs have had documents fail for {{ .Values.prometheusRule.connectorErrorsFor }} (tenant {{ "{{ $labels.tenant }}" }})"
+            description: "Each sync in that time has had documents it couldn't read, embed or write: their new and changed content isn't reaching ReceiptDB (revocations still are). The sync's log names each (\"sync of … failed\"), and `GET /v1/status` (queues.connectors) gives the last sync's skipped and errors. Common causes: the embedding service down, the tenant over its storage quota, a fetch scope revoked, GetObject denied with ListBucket allowed, a file type the image can't read."
+        # A connector with a change feed whose oldest dirty item has failed through N full syncs: that
+        # document's permission changes aren't reaching ReceiptDB, and the full sync didn't repair it either.
+        - alert: ReceiptDBConnectorDirtyStuck
+          expr: max by (namespace, tenant, connector) (receiptdb_connector_dirty_oldest_seconds / receiptdb_connector_full_every_seconds) > {{ .Values.prometheusRule.connectorMissedIntervals }}
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Connector {{ "{{ $labels.connector }}" }} has an item it hasn't applied for over {{ .Values.prometheusRule.connectorMissedIntervals }} full syncs (tenant {{ "{{ $labels.tenant }}" }})"
+            description: "An item the change feed marked fails every pass and every full sync: its permission changes and deletions aren't reaching ReceiptDB. The watcher's log names it (\"sync of … failed\"), and `ee_sync_dirty` holds its remote ID, attempts and last error. A 403 is never read as gone: check the connector's access to that item."
+        # An object store's event queue that missed changes at two full syncs in a row: the
+        # gauge holds the last full sync's count, so 25 h above 0 spans two daily ones (one write racing a listing's end
+        # counts once, and the next full sync clears it).
+        - alert: ReceiptDBConnectorFeedMissed
+          expr: max by (namespace, tenant, connector) (receiptdb_connector_feed_missed) > 0
+          for: 25h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Connector {{ "{{ $labels.connector }}" }}'s event queue isn't delivering every change (tenant {{ "{{ $labels.tenant }}" }})"
+            description: "Two full syncs in a row applied changes the store's event queue never delivered, so changes wait for the daily full sync instead of a poll. Check the bucket's notification: its bucket and event types, a prefix or suffix filter, the SNS subscription. `GET /v1/status` gives the last full sync's feed_missed and each pass's feed_received."
+        # The authorization engine's watcher: its feed not read to its end for N polls (dead,
+        # lapsing, or not running), or an engine object it can't apply: the engine's revocations aren't reaching
+        # ReceiptDB's copy. `--recheck behind` turns on the live check while the watcher is behind.
+        - alert: ReceiptDBAuthzWatchOverdue
+          expr: max by (namespace, engine) (receiptdb_authz_watch_cursor_age_seconds / receiptdb_authz_watch_poll_seconds) > {{ .Values.prometheusRule.connectorMissedIntervals }}
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The {{ "{{ $labels.engine }}" }} watcher hasn't read the engine's change feed for over {{ .Values.prometheusRule.connectorMissedIntervals }} of its polls"
+            description: "Relationship changes in the authorization engine aren't reaching ReceiptDB's copy of documents' readers. Is `receipt-ee authz watch` running (authzWatch)? Its log says why a pass failed: the engine unreachable, its cursor refused (a lapse: a reconcile follows), or SpiceDB on Postgres without track_commit_timestamp=on (it exits). `GET /v1/status` (queues.authz) gives the cursor's age and the lapses."
+        - alert: ReceiptDBAuthzDirtyStuck
+          expr: max by (namespace, engine) (receiptdb_authz_watch_dirty_oldest_seconds / receiptdb_authz_watch_poll_seconds) > {{ .Values.prometheusRule.connectorMissedIntervals }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The {{ "{{ $labels.engine }}" }} watcher has an object it hasn't applied for over {{ .Values.prometheusRule.connectorMissedIntervals }} of its polls"
+            description: "An engine object the feed or a recheck marked fails every drain: its documents' readers aren't being updated. The watcher's log names it, and `ee_authz_dirty` in the default schema holds its attempts and last error (the engine refusing a lookup, a database error). An object waiting for a running sync of its connector isn't counted here (`waiting`; `queues.authz.waiting_on_sync` in `GET /v1/status`): a connector with a change feed reads it again within its sync's poll, one without (a CronJob) when its pass ends."
+        - alert: ReceiptDBAuthzWatchMissing
+          expr: max by (namespace, tenant, connector) (receiptdb_authz_watch_missing) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Connector {{ "{{ $labels.connector }}" }} reads its readers from the authorization engine and no watcher has run (tenant {{ "{{ $labels.tenant }}" }})"
+            description: "No `receipt-ee authz watch` has ever run for this deployment (no row in the default schema's `ee_authz_watch`), so the engine's relationship changes reach the copy only when a document is next synced. Start it (the chart's authzWatch). With `--recheck behind` the connector is rechecked against the engine meanwhile."
+        # The live recheck at the source fails closed: a source that doesn't answer drops its
+        # records, so a recheck that fails all the time is an outage of that source, not a weather report.
+        - alert: ReceiptDBRecheckFailing
+          expr: sum by (namespace, tenant, connector) (rate(receiptdb_recheck_total{outcome=~"error|timeout|throttled"}[5m])) / sum by (namespace, tenant, connector) (rate(receiptdb_recheck_total[5m])) > {{ .Values.prometheusRule.recheckFailingShare }}
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Connector {{ "{{ $labels.connector }}" }}'s live rechecks get no answer from the source (tenant {{ "{{ $labels.tenant }}" }})"
+            description: "Its records are being left out of reads, since a recheck that can't answer drops the record. `receiptdb_recheck_total` by outcome says why: timeout (the source is slower than RECEIPTDB_RECHECK_TIMEOUT), throttled (the source answered 429: its rechecks drop without asking it for its Retry-After), error (a 5xx, a 403 on the API pod's token). The API server's log gives the counts per request."
+        - alert: ReceiptDBRecheckUnconfigured
+          expr: sum by (namespace, tenant, connector) (increase(receiptdb_recheck_total{outcome="unconfigured"}[5m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "Connector {{ "{{ $labels.connector }}" }} is rechecked at the source but the API server can't build it (tenant {{ "{{ $labels.tenant }}" }})"
+            description: "Every record of it is left out of reads. `GET /v1/status` (queues.connectors.<connector>.recheck.unconfigured) says why: the connector type's token missing on the API pods (connectorSecret), a filesystem directory not mounted there, a Confluence site other than the API's CONFLUENCE_URL, or a label map the sync reads and the API pods don't (RECEIPTDB_SOURCE_LABELS). Fix the deployment, or `receipt-ee connectors forget` a connector that is gone."
+        # A read that waited for a slot past the deadline was never sent, and the request answered 503.
+        # A process at its ceiling refuses a share of every rechecked read: capacity, not a source.
+        - alert: ReceiptDBRecheckOverloaded
+          expr: sum by (namespace) (rate(receiptdb_recheck_total{outcome="overloaded"}[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The API servers' live recheck at the source is at capacity: rechecked reads answer 503"
+            description: "Source reads waited for one of a server process's RECEIPTDB_RECHECK_CONCURRENCY slots past RECEIPTDB_RECHECK_TIMEOUT, so their requests answered 503 with Retry-After. `receiptdb_recheck_queue_seconds` gives the wait. Raise RECEIPTDB_RECHECK_CONCURRENCY, or run more API processes; a source that has become slower (`receiptdb_recheck_seconds`) holds each slot longer."
+        # The OneTrust poller: no replica has finished a pass that listed the subtasks and handled every one for
+        # N of its intervals. Every replica reports the same recorded figure, so take the largest.
+        - alert: ReceiptDBOneTrustPollOverdue
+          expr: max by (namespace) (receiptdb_onetrust_success_age_seconds / receiptdb_onetrust_interval_seconds) > {{ .Values.prometheusRule.onetrustMissedIntervals }}
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No OneTrust poll has succeeded for over {{ .Values.prometheusRule.onetrustMissedIntervals }} of its intervals"
+            description: "No replica has finished a OneTrust poll for that many of its intervals: data-subject requests are ageing in OneTrust toward their statutory deadline."
+            runbook_url: "{{ $runbooks }}/onetrust.md"
+        # The Enterprise tamper-evident chain: an event isn't tamper-evident until chained, and one tenant's
+        # failing round no longer stops the others', so a lag is that tenant's. Every replica reports the
+        # database's figure: the largest per tenant.
+        - alert: ReceiptDBChainLagging
+          expr: max by (namespace, tenant) (receiptdb_chain_lag_seconds) > {{ .Values.prometheusRule.chainLagSeconds }}
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Events of tenant {{ "{{ $labels.tenant }}" }} have waited over {{ .Values.prometheusRule.chainLagSeconds }} s to be chained"
+            description: "Events written since aren't tamper-evident yet. The server's error log names the schema whose round fails (\"chaining events in schema …\"), and receiptdb_background_failures_total{task=\"chain\"} counts the failures by tenant; with no failures, the chainer isn't keeping up (RECEIPTDB_CHAIN_INTERVAL)."
+        # Enterprise crypto-shredding with a separate key store: the key store was restored to an earlier point
+        # than the ledger and lacks keys its content is sealed under, so writes that would create or use them answer 503
+        # KeyStoreBehind until someone restores it. The gauge is the last refused write's count, per schema.
+        - alert: ReceiptDBKeyStoreBehind
+          expr: max by (namespace, schema) (receiptdb_key_store_behind) > 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "The key store is behind schema {{ "{{ $labels.schema }}" }}: writes about some people are refused"
+            description: "The separate key store was restored to an earlier point than the ledger and lacks subject keys the ledger's content is sealed under (or holds alive a key the ledger's erasure destroyed). Writes that would create or use those keys answer 503 KeyStoreBehind, with nothing written; reads go on. Restore the key store to a point at least as new as the ledger (writes resume at once), erase again a person whose destroyed key is alive, and only if no backup holds the keys run receipt-ee keys accept-loss (docs/ops/backup-restore.md, \"A key store behind the ledger\")."
+        # A tenant's webhook receiver (or the default schema's) that hasn't taken the oldest event for this long.
+        - alert: ReceiptDBWebhookLagging
+          expr: max by (namespace, tenant) (receiptdb_webhook_lag_seconds) > {{ .Values.prometheusRule.webhookLagSeconds }}
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Tenant {{ "{{ $labels.tenant }}" }}'s webhook has an event waiting over {{ .Values.prometheusRule.webhookLagSeconds }} s"
+            description: "The receiver is down, refusing deliveries or slower than the events: changes aren't reaching it, and an event it refuses becomes a dead letter after its retries."
+            runbook_url: "{{ $runbooks }}/webhooks.md"
+        # Events the receiver refused through every retry: no longer sent, so the receiver never had them,
+        # until someone replays or discards them. They wait for a person: 15 minutes, not a page.
+        - alert: ReceiptDBWebhookDeadLetters
+          expr: max by (namespace, tenant) (receiptdb_webhook_dead_letters) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Tenant {{ "{{ $labels.tenant }}" }}'s webhook has {{ "{{ $value }}" }} dead letter(s): events its receiver refused through every retry"
+            description: "Events the receiver refused through every retry are no longer sent: it never had them until someone replays or discards them."
+            runbook_url: "{{ $runbooks }}/webhooks.md"
+        # The delivery thread: it carries the webhooks, the SIEM, answer-span and OpenLineage sinks, and erasures'
+        # deletions in those tools. The gauge exists only where one of them runs; one live replica delivers for all.
+        - alert: ReceiptDBWebhookDelivererDown
+          expr: max by (namespace) (receiptdb_webhook_deliverer_up) == 0
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "No replica's delivery thread is running: webhooks, SIEM, answer-span and OpenLineage deliveries have stopped"
+            description: "Every replica's delivery thread has stopped: webhooks, SIEM sinks, answer-span sinks and the OpenLineage export deliver nothing, and erasures' deletions in those tools wait."
+            runbook_url: "{{ $runbooks }}/webhooks.md"
+        # A source an ingestion scanner flagged or couldn't screen, over its verdicts (`SCREEN_HOLD`): held
+        # content is invisible to every read until a person decides. One that couldn't be screened is screened again at
+        # its next write.
+        - alert: ReceiptDBScannerHolds
+          expr: max by (namespace, tenant) (receiptdb_scanner_held_oldest_seconds) > {{ .Values.prometheusRule.scannerHoldsSeconds }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A source a scanner holds has waited over {{ .Values.prometheusRule.scannerHoldsSeconds }} s for review (tenant {{ "{{ $labels.tenant }}" }})"
+            description: "A source an ingestion scanner flagged or couldn't screen has waited that long for review: its content is invisible to every read until someone releases or erases it."
+            runbook_url: "{{ $runbooks }}/quarantine.md"
+        # Deferred DSRs that can lose their deadline: a request a hold or a retention requirement defers is
+        # lawful and never alerts. Due: its records nothing keeps any more wait only on `receipt retention`.
+        - alert: ReceiptDBDsrDue
+          expr: max by (namespace, tenant) (receiptdb_dsr_requests_due_oldest_seconds) > {{ .Values.prometheusRule.dsrDueSeconds }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A deferred DSR request's records have been free to erase for over {{ .Values.prometheusRule.dsrDueSeconds }} s (tenant {{ "{{ $labels.tenant }}" }})"
+            description: "No hold or retention requirement keeps a deferred erasure's records any more, and the retention run that erases them hasn't happened: the request's deadline is running."
+            runbook_url: "{{ $runbooks }}/dsr-deferred.md"
+        - alert: ReceiptDBDsrUnreported
+          expr: max by (namespace, tenant) (receiptdb_dsr_requests_unreported_oldest_seconds) > {{ .Values.prometheusRule.dsrUnreportedSeconds }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A DSR platform hasn't been told a request's outcome for over {{ .Values.prometheusRule.dsrUnreportedSeconds }} s (tenant {{ "{{ $labels.tenant }}" }})"
+            description: "A DSR platform hasn't been told that a request's erasure was deferred, or that it completed: the request looks unanswered there, and its deadline runs."
+            runbook_url: "{{ $runbooks }}/dsr-deferred.md"
+        {{- if .Values.prometheusRule.rederiveOldestSeconds }}
+        # The re-derivation queue: drained by the deployment's own worker, so only when set, as the import alert.
+        - alert: ReceiptDBRederiveBacklog
+          expr: max by (namespace, tenant) (receiptdb_rederive_queue_oldest_seconds) > {{ .Values.prometheusRule.rederiveOldestSeconds }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A derivative has waited over {{ .Values.prometheusRule.rederiveOldestSeconds }} s to be rebuilt (tenant {{ "{{ $labels.tenant }}" }})"
+            description: "Derivatives a retraction or a supersession invalidated have waited that long to be rebuilt: the deployment's re-derivation worker isn't draining the queue."
+            runbook_url: "{{ $runbooks }}/rederive.md"
+        {{- end }}
+        # The LLM observability tools' copies of answers: an erasure a tool refused to apply leaves the
+        # erased answers' traces in it, and a sink that lags holds their deletion back. The
+        # sinks are the deployment's: every replica reports the same figure, so take the largest per sink.
+        - alert: ReceiptDBErasureNotApplied
+          expr: max by (namespace, sink) (receiptdb_answer_spans_erasures_refused) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ "{{ $value }}" }} erasure(s) not applied in {{ "{{ $labels.sink }}" }}: erased answers' traces are still there"
+            description: "The tool refused to delete the traces of answers an erasure erased (a streak of 401, 403, 404 or 410), so they are still in it, and verify-erasure reports each such certificate as a problem."
+            runbook_url: "{{ $runbooks }}/answer-spans.md"
+        - alert: ReceiptDBAnswerSpansLagging
+          expr: max by (namespace, sink) (receiptdb_answer_spans_lag_seconds) > {{ .Values.prometheusRule.answerSpansLagSeconds }}
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The {{ "{{ $labels.sink }}" }} answer-span sink has an event waiting over {{ .Values.prometheusRule.answerSpansLagSeconds }} s"
+            description: "Answers' spans aren't reaching the tool, and neither are erasures' deletions of their traces: an erased answer's trace stays in the tool until the sink passes the erase event."
+            runbook_url: "{{ $runbooks }}/answer-spans.md"
+        # A ledger whose background preparation (a conversion, a vector rebuild) keeps failing: its searches may
+        # answer 503 and its readiness check says why. `GET /v1/status` (tenants_not_ready) names them.
+        - alert: ReceiptDBTenantNotReady
+          expr: max by (namespace) (receiptdb_tenants_not_ready) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ "{{ $value }}" }} ledger(s) failed their preparation and are waiting for a retry"
+            description: "A ledger's background preparation (a conversion, a vector rebuild) keeps failing and is retried every minute: its searches may answer 503 until it succeeds."
+            runbook_url: "{{ $runbooks }}/tenant-not-ready.md"
+        # The personal-data detector's proposals nobody has decided: each a person a DSR by that address
+        # doesn't reach until a person promotes it (or a rule does: RECEIPTDB_PII_PROMOTE).
+        - alert: ReceiptDBPiiCandidatesWaiting
+          expr: max by (namespace, tenant) (receiptdb_pii_candidates_oldest_seconds) > {{ .Values.prometheusRule.piiCandidatesWaitingSeconds }}
+          for: 1h
+          labels:
+            severity: info
+          annotations:
+            summary: "{{ "{{ $value | humanizeDuration }}" }}: the oldest personal-data candidate nobody has promoted or dismissed (tenant {{ "{{ $labels.tenant }}" }})"
+            description: "The detector proposed data subjects nobody has promoted or dismissed: until one is promoted, an erasure or a DSR by that identifier doesn't reach the records it was found in."
+            runbook_url: "{{ $runbooks }}/pii-candidates.md"
+        {{- if .Values.prometheusRule.importSuccessAgeSeconds }}
+        # A scheduled import (`receipt import` on a cron) whose last ok run is older than the value: stale points and
+        # access-map changes not applied. Only when set: a one-off import would otherwise alert for ever. Every replica
+        # reports the database's figure: the largest per tenant and source.
+        - alert: ReceiptDBImportOverdue
+          expr: max by (namespace, tenant, source) (receiptdb_import_success_age_seconds) > {{ .Values.prometheusRule.importSuccessAgeSeconds }}
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The import of {{ "{{ $labels.source }}" }} hasn't ended ok for over {{ .Values.prometheusRule.importSuccessAgeSeconds }} s (tenant {{ "{{ $labels.tenant }}" }})"
+            description: "A scheduled import hasn't ended ok for that long: points changed or deleted in the store, and access-map changes, aren't reaching ReceiptDB."
+            runbook_url: "{{ $runbooks }}/imports.md"
+        {{- end }}
+        # The database (docs/runbooks/database-failover.md). Every replica reports the same database,
+        # read by its database watch every 15 s: the worst per namespace.
+        # Synchronous replication lost: no standby confirms commits, so a failover can lose writes that returned.
+        # Where a synchronous standby is the HA (prometheusRule.synchronousStandby), whenever none confirms; elsewhere
+        # only after one did in the last week (Patroni outside strict mode falling back to asynchronous), since a
+        # single node and storage-level managed HA read 0 too.
+        - alert: ReceiptDBSynchronousReplicationLost
+          {{- if .Values.prometheusRule.synchronousStandby }}
+          expr: min by (namespace) (receiptdb_database_synchronous_replication) == 0
+          {{- else }}
+          expr: min by (namespace) (receiptdb_database_synchronous_replication) == 0 and on (namespace) max by (namespace) (max_over_time(receiptdb_database_synchronous_replication[7d])) == 1
+          {{- end }}
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No standby confirms commits: a failover now can lose writes that returned (namespace {{ "{{ $labels.namespace }}" }})"
+            description: "No standby confirms commits, so a failover can lose writes that returned, retractions and erasures included. Usually the synchronous standby is away and the HA manager fell back to asynchronous."
+            runbook_url: "{{ $runbooks }}/database-failover.md"
+        # Commits waiting for a standby that doesn't confirm (strict synchronous replication with its standby gone):
+        # writes block, reads go on.
+        - alert: ReceiptDBCommitsWaitingForStandby
+          expr: max by (namespace) (receiptdb_database_commits_waiting_for_standby) > 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ "{{ $value }}" }} commits have waited over 10 s for a synchronous standby (namespace {{ "{{ $labels.namespace }}" }})"
+            description: "synchronous_standby_names is set and no standby confirms, so every write blocks at COMMIT, then answers 503; searches and reads are still served."
+            runbook_url: "{{ $runbooks }}/database-failover.md"
+        # RECEIPTDB_DIRECT_DSN reaching another database than RECEIPTDB_DSN, or failing while it answers: left on the
+        # old primary after a failover, or on the old database after a restore.
+        - alert: ReceiptDBDirectDsnMismatch
+          expr: min by (namespace) (receiptdb_database_direct_dsn_matches) == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "RECEIPTDB_DIRECT_DSN doesn't reach the database RECEIPTDB_DSN does (namespace {{ "{{ $labels.namespace }}" }})"
+            description: "RECEIPTDB_DIRECT_DSN reaches another database, or fails while RECEIPTDB_DSN answers: webhook delivery, the exports, index builds and sealed-vector rebuilds stop or use the wrong database."
+            runbook_url: "{{ $runbooks }}/database-failover.md"
+        # A new database incarnation: a crash restart, a failover or a physical restore. Information: the server
+        # rebuilds what it must and forks the change feed by itself; check what the page lists.
+        - alert: ReceiptDBDatabaseNewIncarnation
+          expr: sum by (namespace) (increase(receiptdb_database_incarnations_total[15m])) > 0
+          labels:
+            severity: info
+          annotations:
+            summary: "The database restarted after a crash, failed over or was restored (namespace {{ "{{ $labels.namespace }}" }})"
+            description: "The database restarted after a crash, failed over or was restored: its unlogged tables were emptied. The server rebuilds sealed search copies and forks the change feed by itself."
+            runbook_url: "{{ $runbooks }}/database-failover.md"
+{{- end }}

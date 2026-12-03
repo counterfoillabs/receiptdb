@@ -1,0 +1,14 @@
+{
+  "points": 20000,
+  "dim": 384,
+  "host": "receiptdb-bench-app",
+  "batched": true,
+  "import_new_per_s": 1131.6,
+  "import_unchanged_per_s": 18841.4,
+  "put_source_per_s": 549.6,
+  "put_sources_per_s": 7356.6,
+  "events": {
+    "put_source": 5000,
+    "put_source_batch": 99
+  }
+}

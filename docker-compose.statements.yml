@@ -1,0 +1,6 @@
+# bench/run-all.sh's default pass: Postgres's defaults with pg_stat_statements loaded, so the pass's index-usage.txt
+# names its costliest statements as the tuned pass's does (docker-compose.bench.yml). Its cost on bench.bench was
+# inside the run-to-run noise on a laptop (roadmap M4-37: four runs each way, geometric mean of 48 figures -0.1%).
+services:
+  postgres:
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]

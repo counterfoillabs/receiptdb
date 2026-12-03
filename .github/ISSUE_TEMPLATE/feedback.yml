@@ -1,0 +1,21 @@
+name: Feedback or feature request
+description: Something missing, confusing, or in the way of using ReceiptDB for real
+labels: [feedback]
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: What you were trying to do
+      description: Your use case and stack (RAG app, agent, which framework, which data)
+    validations: { required: true }
+  - type: textarea
+    id: gap
+    attributes:
+      label: What got in the way, or what's missing
+    validations: { required: true }
+  - type: dropdown
+    id: severity
+    attributes:
+      label: How much does it matter?
+      options: [Blocks us from using it, Important but we can work around it, Nice to have]
+    validations: { required: true }

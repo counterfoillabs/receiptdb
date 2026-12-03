@@ -1,0 +1,585 @@
+{
+  "run": "2026-12-01-nogit-restore-1m.2",
+  "scale": "1m",
+  "plan": {
+    "scale": "1m",
+    "cells": [
+      "Dxlive"
+    ],
+    "checks": [
+      "crypto",
+      "vectors",
+      "chain",
+      "feed",
+      "api",
+      "unlogged",
+      "pending",
+      "order"
+    ],
+    "rebuild": [
+      "B",
+      "D",
+      "DU",
+      "F",
+      "P-end",
+      "P-lsn",
+      "P-name",
+      "P-time"
+    ],
+    "rebuild_cap_min": 90,
+    "disk_gb": 40,
+    "vectors": 1000000,
+    "wal_chunks": 100000,
+    "index": "none",
+    "pg_args": [
+      "-c",
+      "shared_buffers=4GB",
+      "-c",
+      "maintenance_work_mem=2GB",
+      "-c",
+      "max_wal_size=16GB",
+      "-c",
+      "checkpoint_timeout=15min"
+    ]
+  },
+  "image": "pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd",
+  "cells": {
+    "Dxlive": {
+      "cell": "Dxlive",
+      "observed": {
+        "target": "T0",
+        "vectors_before_rebuild": "empty",
+        "plaintext_vector_served": false,
+        "gone": [
+          "bob",
+          "carol",
+          "erin"
+        ],
+        "erin_key_destroyed": true,
+        "pending_destructions": 0,
+        "readable": {
+          "alice": true,
+          "bob": false,
+          "carol": false,
+          "dave": true,
+          "erin": false
+        },
+        "vectors_kept": {
+          "alice": true,
+          "bob": false,
+          "carol": false,
+          "dave": true,
+          "erin": false
+        },
+        "uris": {
+          "alice": true,
+          "bob": true,
+          "carol": true,
+          "dave": true,
+          "erin": true
+        },
+        "erasure_verify": {
+          "bob": 1,
+          "carol": 1,
+          "erin": 1
+        },
+        "receipts": {
+          "alice-T0": 0,
+          "bob-T0": 3,
+          "alice-T1": 1,
+          "alice-T2": 1
+        },
+        "anchors_all": "truncated",
+        "anchors_filtered": "ok",
+        "unseen_skipped": 0,
+        "id_reuse": false,
+        "w4_holds": true,
+        "skips": false,
+        "sequences": {
+          "events.id": 1796112244688187,
+          "status_history.seq": 1
+        },
+        "anchors_after_writes": "rewritten",
+        "anchor_log": 0,
+        "remediated": [
+          "bob",
+          "carol",
+          "erin"
+        ],
+        "remediation_verify": {
+          "bob": 0,
+          "carol": 0,
+          "erin": 0
+        },
+        "readable_after_remediation": {
+          "alice": true,
+          "bob": false,
+          "carol": false,
+          "dave": true,
+          "erin": false
+        },
+        "vectors_kept_after_remediation": {
+          "alice": true,
+          "bob": false,
+          "carol": false,
+          "dave": true,
+          "erin": false
+        },
+        "uris_after_remediation": {
+          "alice": true,
+          "bob": false,
+          "carol": false,
+          "dave": true,
+          "erin": false
+        },
+        "receipts_after_remediation": {
+          "alice-T0": 0,
+          "bob-T0": 3,
+          "alice-T1": 1,
+          "alice-T2": 1
+        },
+        "bob_vector_in_files": false
+      },
+      "notes": {
+        "diff_from_target": [],
+        "sequences_restored": {
+          "events.id": {
+            "sequence": "receipt_bench_restore.events_id_seq",
+            "last_value": 23
+          },
+          "status_history.seq": {
+            "sequence": "receipt_bench_restore.status_history_seq_seq",
+            "last_value": 1
+          }
+        },
+        "before_rebuild": {
+          "vectors_state": "rebuilding",
+          "vectors": 0,
+          "search": "unavailable"
+        },
+        "erin_key_row": "hmac1:96341afa32e43d85beabe7dd2ac311f0ed12a00f16aabec33c194a656c761ea9",
+        "anchors": {
+          "restored_chain_seq": 23,
+          "kept": [
+            23
+          ],
+          "lost": [
+            69,
+            174
+          ]
+        },
+        "c2_unreachable": false,
+        "events_written_b": 161,
+        "feed": {
+          "a": {
+            "replay": 0,
+            "redacted": 0,
+            "w4_violation": 0,
+            "duplicate": 0,
+            "new": 8,
+            "skipped": 0,
+            "skipped_ids": [],
+            "violation_ids": [],
+            "unseen_skipped": 0,
+            "unseen_skipped_ids": [],
+            "lost_by_dedup": 0,
+            "first_new_id": 1796112244688210,
+            "first_new": ">time",
+            "w4_holds": true
+          },
+          "b": {
+            "replay": 0,
+            "redacted": 0,
+            "w4_violation": 0,
+            "duplicate": 0,
+            "new": 169,
+            "skipped": 0,
+            "skipped_ids": [],
+            "violation_ids": [],
+            "unseen_skipped": 0,
+            "unseen_skipped_ids": [],
+            "lost_by_dedup": 0,
+            "first_new_id": 1796112244688210,
+            "first_new": ">time",
+            "w4_holds": true
+          },
+          "webhooks": {
+            "replay": 0,
+            "redacted": 0,
+            "w4_violation": 0,
+            "duplicate": 0,
+            "new": 169,
+            "skipped": 0,
+            "skipped_ids": [],
+            "violation_ids": [],
+            "unseen_skipped": 0,
+            "unseen_skipped_ids": [],
+            "lost_by_dedup": 0,
+            "first_new_id": 1796112244688210,
+            "first_new": ">time",
+            "w4_holds": true,
+            "deliveries": 2,
+            "webhook_id_reuse": 0,
+            "reused_ids": []
+          },
+          "c2": 1796111870918164,
+          "restored_max": 23,
+          "c0": {
+            "replay": 0,
+            "redacted": 0,
+            "w4_violation": 0,
+            "duplicate": 0,
+            "new": 169,
+            "skipped": 0,
+            "skipped_ids": [],
+            "violation_ids": [],
+            "unseen_skipped": 0,
+            "unseen_skipped_ids": [],
+            "lost_by_dedup": 0,
+            "first_new_id": 1796112244688210,
+            "first_new": ">time",
+            "w4_holds": true
+          },
+          "c1": {
+            "replay": 0,
+            "redacted": 0,
+            "w4_violation": 0,
+            "duplicate": 0,
+            "new": 169,
+            "skipped": 0,
+            "skipped_ids": [],
+            "violation_ids": [],
+            "unseen_skipped": 0,
+            "unseen_skipped_ids": [],
+            "lost_by_dedup": 0,
+            "first_new_id": 1796112244688210,
+            "first_new": ">time",
+            "w4_holds": true
+          }
+        },
+        "compacted": {
+          "bob": true,
+          "carol": true,
+          "erin": true
+        },
+        "feed_forks": [
+          {
+            "at": "2026-12-01T08:04:59.481428+00:00",
+            "floor": 1796112244688209,
+            "before_seq": 23,
+            "lost_from_id": 24
+          }
+        ],
+        "clock_behind": false
+      },
+      "timings": {
+        "fingerprint_seconds": 3.8,
+        "enable_rebuild_seconds": 167.5,
+        "vectors_rebuilt": 1000002,
+        "feed_seconds": 1.05,
+        "pg_restore_seconds": 26.54,
+        "cell_seconds": 586.77
+      },
+      "prs": {
+        "pr_b": true,
+        "pr_c": true,
+        "sources": {
+          "pr_b_function": true,
+          "pr_c_function": false,
+          "pr_b_migration": true,
+          "pr_c_migration": true
+        }
+      },
+      "recovery_facts": null,
+      "files": {
+        "bob_vector": 0,
+        "where": {}
+      },
+      "verdicts": {
+        "target": "as expected",
+        "vectors_before_rebuild": "as expected",
+        "plaintext_vector_served": "as expected",
+        "gone": "as expected",
+        "readable": "as expected",
+        "vectors_kept": "as expected",
+        "erasure_verify": "as expected",
+        "receipts": "as expected",
+        "anchors_all": "as expected",
+        "anchors_filtered": "as expected",
+        "anchors_after_writes": "as expected",
+        "anchor_log": "as expected",
+        "sequences": "as expected after the PR",
+        "id_reuse": "as expected after the PR",
+        "w4_holds": "as expected after the PR",
+        "skips": "as expected after the PR",
+        "erin_key_destroyed": "as expected",
+        "pending_destructions": "as expected",
+        "uris": "as expected",
+        "unseen_skipped": "as expected",
+        "bob_vector_in_files": "as expected",
+        "remediated": "as expected",
+        "readable_after_remediation": "as expected",
+        "remediation_verify": "as expected",
+        "vectors_kept_after_remediation": "as expected",
+        "uris_after_remediation": "as expected",
+        "receipts_after_remediation": "as expected"
+      },
+      "expected": {
+        "target": "T0",
+        "vectors_before_rebuild": "empty",
+        "plaintext_vector_served": false,
+        "gone": [
+          "bob",
+          "carol",
+          "erin"
+        ],
+        "readable": {
+          "alice": true,
+          "bob": false,
+          "carol": false,
+          "dave": true,
+          "erin": false
+        },
+        "vectors_kept": {
+          "alice": true,
+          "bob": false,
+          "carol": false,
+          "dave": true,
+          "erin": false
+        },
+        "erasure_verify": {
+          "bob": 1,
+          "carol": 1,
+          "erin": 1
+        },
+        "receipts": {
+          "alice-T0": 0,
+          "bob-T0": 3,
+          "alice-T1": 1,
+          "alice-T2": 1
+        },
+        "anchors_all": "truncated",
+        "anchors_filtered": "ok",
+        "anchors_after_writes": "rewritten",
+        "anchor_log": 0,
+        "sequences": {
+          "events.id": [
+            1796112043571050,
+            null
+          ],
+          "status_history.seq": [
+            1,
+            1
+          ]
+        },
+        "id_reuse": false,
+        "w4_holds": true,
+        "skips": false,
+        "erin_key_destroyed": true,
+        "pending_destructions": 0,
+        "uris": {
+          "alice": true,
+          "bob": true,
+          "carol": true,
+          "dave": true,
+          "erin": true
+        },
+        "unseen_skipped": 0,
+        "bob_vector_in_files": false,
+        "remediated": [
+          "bob",
+          "carol",
+          "erin"
+        ],
+        "readable_after_remediation": {
+          "alice": true,
+          "bob": false,
+          "carol": false,
+          "dave": true,
+          "erin": false
+        },
+        "remediation_verify": {
+          "bob": 0,
+          "carol": 0,
+          "erin": 0
+        },
+        "vectors_kept_after_remediation": {
+          "alice": true,
+          "bob": false,
+          "carol": false,
+          "dave": true,
+          "erin": false
+        },
+        "uris_after_remediation": {
+          "alice": true,
+          "bob": false,
+          "carol": false,
+          "dave": true,
+          "erin": false
+        },
+        "receipts_after_remediation": {
+          "alice-T0": 0,
+          "bob-T0": 3,
+          "alice-T1": 1,
+          "alice-T2": 1
+        }
+      },
+      "target": "T0"
+    },
+    "13-API": {
+      "target": "T1",
+      "observed": {
+        "ready_without_search": true,
+        "first_search": 200,
+        "ready_after_search": true,
+        "retractions": [
+          200,
+          200,
+          200
+        ],
+        "events_after_c2": "from_fork",
+        "api_id_reuse": false
+      },
+      "timings": {
+        "live_serving_seconds": 0.22,
+        "swap_copy_seconds": 4.73,
+        "swap_ready_seconds": 3.37,
+        "ready_poll_seconds": 132.4,
+        "time_to_ready_seconds": 0.17,
+        "searches_until_ready": 1
+      },
+      "notes": {
+        "events_returned": 5,
+        "first_event": 1796112641070059,
+        "new_ids": [
+          1796112641070059,
+          1796112641070060,
+          1796112641070061,
+          1796112641070062,
+          1796112641070063
+        ],
+        "search_codes": [
+          200
+        ]
+      },
+      "verdicts": {
+        "ready_without_search": "as expected after the PR",
+        "first_search": "as expected after the PR",
+        "ready_after_search": "as expected",
+        "events_after_c2": "as expected after the PR",
+        "api_id_reuse": "as expected after the PR",
+        "retractions": "as expected"
+      },
+      "expected": {
+        "ready_without_search": true,
+        "first_search": 200,
+        "ready_after_search": true,
+        "events_after_c2": "from_fork",
+        "api_id_reuse": false,
+        "retractions": [
+          200,
+          200,
+          200
+        ]
+      }
+    }
+  },
+  "timings": {
+    "phase_seed": 366.7,
+    "phase_backup": 838.26,
+    "phase_t1": 13.06,
+    "phase_t2": 304.01,
+    "load_background": 154.93,
+    "seal": 209.47,
+    "basebackup": 10.39,
+    "dump_D": 155.6,
+    "dump_DU": 320.76,
+    "dump_keys": 1.55,
+    "load_wal_chunks": 4.77,
+    "crash_restart_seconds": 2.2,
+    "erase_keystore_down": 5.04,
+    "run_seconds": 2257.4
+  },
+  "controls": {
+    "stopped_ledger": {
+      "bob_vector": 1,
+      "payload": 0,
+      "uri": 4
+    },
+    "base": {
+      "bob_vector": 0,
+      "payload": 0,
+      "uri": 3
+    },
+    "dump_D_sql": {
+      "uri": 4,
+      "payload": 0,
+      "bob_vector_text": 0
+    },
+    "dump_DU_sql": {
+      "uri": 4,
+      "payload": 0,
+      "bob_vector_text": 1
+    },
+    "archive": {
+      "bob_vector": 0,
+      "payload": 0,
+      "uri": 4
+    }
+  },
+  "controls_verdicts": {
+    "stopped_ledger_has_bob_vector": "as expected",
+    "base_has_no_bob_vector": "as expected",
+    "archive_has_no_bob_vector": "as expected",
+    "dump_D_has_uri": "as expected",
+    "dump_D_has_no_bob_vector": "as expected",
+    "dump_DU_has_bob_vector": "as expected",
+    "payload_nowhere": "as expected"
+  },
+  "tree": "changed since bench/deploy.sh: 0 files",
+  "preconditions": {
+    "erin_pending": false,
+    "erin_wrapped": false,
+    "bob_wrapped": false,
+    "carol_wrapped": false
+  },
+  "background": {
+    "sources": 50000,
+    "chunks": 1000000,
+    "embeddings": 1000000,
+    "model": "hash-bow@v1",
+    "dim": 256
+  },
+  "wal_chunks": {
+    "sources": 5000,
+    "chunks": 100000,
+    "embeddings": 0
+  },
+  "erin_key_destroyed": true,
+  "erin_refused": true,
+  "crash": {
+    "max_before": 69,
+    "first_after": 1796111870918061,
+    "gap": 1796111870917992,
+    "at_us": 1796111743599364,
+    "vectors_after_crash": 0,
+    "verdict": "as expected after the PR"
+  },
+  "prs": {
+    "pr_b": true,
+    "pr_c": true,
+    "sources": {
+      "pr_b_function": true,
+      "pr_c_function": false,
+      "pr_b_migration": true,
+      "pr_c_migration": true
+    }
+  },
+  "classifications": {
+    "new": [
+      "Dxlive:a",
+      "Dxlive:b",
+      "Dxlive:webhooks"
+    ]
+  }
+}

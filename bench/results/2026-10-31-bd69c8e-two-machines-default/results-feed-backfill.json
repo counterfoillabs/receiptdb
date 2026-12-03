@@ -1,0 +1,9 @@
+{
+  "events": 1000000,
+  "load_s": 3.5,
+  "migration_0012_s": 7.99,
+  "first_page_s": 0.152,
+  "steady_page_ms": 2.82,
+  "events_bytes_before": 188391424,
+  "events_bytes_after": 365461504
+}

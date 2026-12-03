@@ -1,0 +1,45 @@
+{{- /* The authorization engine's watcher: `receipt-ee authz watch`, one replica for the
+     deployment (its advisory lock makes a second idle, not harmful; Recreate keeps a rollout from running two at
+     once). It reads RECEIPTDB_AUTHZ_* as the API pods do, from the same secret and env, and relabels in every
+     tenant's schema. SIGTERM ends it between objects; its marks stay for the next process. */ -}}
+{{- if .Values.authzWatch.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "receiptdb.fullname" . }}-authz-watch
+  labels: {{- include "receiptdb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: authz-watch
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "receiptdb.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: authz-watch
+  template:
+    metadata:
+      labels: {{- include "receiptdb.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: authz-watch
+      {{- with include "receiptdb.watcherPodAnnotations" . }}
+      annotations: {{- . | nindent 8 }}
+      {{- end }}
+    spec:
+      terminationGracePeriodSeconds: {{ .Values.authzWatch.terminationGracePeriodSeconds | default 60 }}
+      {{- with include "receiptdb.podBase" . }}{{- . | nindent 6 }}{{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: authz-watch
+          {{- include "receiptdb.containerBase" (dict "root" . "job" true) | nindent 10 }}
+          command:
+            - receipt-ee
+            - authz
+            - watch
+            {{- range .Values.authzWatch.args }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- with .Values.authzWatch.resources }}
+          resources: {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

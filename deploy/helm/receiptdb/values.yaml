@@ -1,0 +1,312 @@
+# ReceiptDB API. The API is stateless: every replica serves every request, and each pod upgrades the schema
+# first (the migrate init container) under a lock, so replicas can start together. PostgreSQL 16 or 17 (with pgvector 0.8.2 or later)
+# is not part of this chart: use managed Postgres or your own HA setup (see docs/ops/postgres.md).
+
+replicaCount: 2
+
+# The Community image by default. ReceiptDB Enterprise sets image.repository to its own image, with imagePullSecrets
+# and RECEIPTDB_LICENSE in existingSecret (docs/ops/helm.md).
+image:
+  repository: ghcr.io/counterfoillabs/receiptdb
+  tag: ""            # default: the chart's appVersion
+  # A digest pins the image to the bytes you verified (docs/verifying-releases.md): the pods run
+  # <repository>@<digest> and the tag is ignored, e.g. digest: "sha256:4f3c...". Keep the repository without it.
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []  # e.g. [{name: ghcr-counterfoil}] for the Enterprise image, which is private
+
+# The Secret holding secret configuration, loaded as environment variables. Create it yourself, e.g.:
+#   kubectl create secret generic receiptdb \
+#     --from-literal=RECEIPTDB_DSN='postgresql://receipt:...@db:5432/receipt?sslmode=require' \
+#     --from-literal=RECEIPTDB_API_KEY="$(openssl rand -hex 32)" \
+#     --from-literal=RECEIPTDB_METRICS_TOKEN="$(openssl rand -hex 32)" \
+#     --from-literal=RECEIPTDB_SUBJECT_SECRET="$(openssl rand -hex 32)" \
+#     --from-literal=RECEIPTDB_LICENSE='...'
+# Any RECEIPTDB_* variable may go in it (docs/configuration.md). Empty: no Secret is loaded, for a deployment that
+# reads every secret from files (each secret's NAME_FILE form; extraVolumes below, or Vault: docs/ops/security.md,
+# "Secrets from Vault", and the worked values files in deploy/helm/examples/). A setting in both fails the start.
+existingSecret: receiptdb
+
+# RECEIPTDB_SUBJECT_SECRET, the secret for the keyed hashes erasure keeps of subjects, URIs, content and reasons
+# (docs/ops/helm.md, "The subject secret"). Required by default: every pod reads it from existingSecret's key
+# RECEIPTDB_SUBJECT_SECRET, and a pod whose Secret lacks the key doesn't start; with no existingSecret, the render
+# stops unless env sets RECEIPTDB_SUBJECT_SECRET_FILE. Set it before the first write and keep a copy: lost, the
+# hashes already stored no longer match. false: the pods start without it (ReceiptDB Enterprise with
+# crypto-shredding, which derives the secret from the master key; or plain SHA-256 digests, which a guess can confirm).
+requireSubjectSecret: true
+
+# The pods' service account (the API, the index Job, the CronJobs); Vault's Kubernetes auth binds a role to it.
+serviceAccount:
+  create: false
+  name: ""          # default: the release's full name when created; unset and not created, the namespace's default
+  annotations: {}
+  # Mount the account's token into ReceiptDB's pods. ReceiptDB never calls the Kubernetes API, so off; Vault's
+  # Kubernetes auth (RECEIPTDB_VAULT_AUTH=kubernetes) and Vault Agent's injector log in with it: true for them
+  # (deploy/helm/examples/vault-agent.yaml, vault-csi.yaml). The Presidio analyzer never mounts it.
+  automountToken: false
+
+# Every container's root filesystem is read-only: ReceiptDB's write to an emptyDir at /tmp and at
+# /home/receipt/.cache (a model an embedder downloads), Presidio's to /tmp and its home. false for an image of your
+# own that writes elsewhere, or mount a volume there with extraVolumes and extraVolumeMounts.
+readOnlyRootFilesystem: true
+
+# Volumes for every pod, mounted into every container: a Secret mounted as files, or a Secrets Store CSI volume.
+#   extraVolumes: [{name: signing-key, secret: {secretName: receiptdb-signing-key}}]
+#   extraVolumeMounts: [{name: signing-key, mountPath: /etc/receiptdb, readOnly: true}]
+# with env RECEIPTDB_SIGNING_KEY: /etc/receiptdb/signing.pem, or RECEIPTDB_MASTER_KEY_FILE: /etc/receiptdb/master-key.
+extraVolumes: []
+extraVolumeMounts: []
+
+# Non-secret configuration (docs/configuration.md).
+env:
+  RECEIPTDB_SCHEMA: receipt
+  RECEIPTDB_WORKERS: "1"        # server processes per replica: one per requested CPU
+  RECEIPTDB_POOL_SIZE: "10"     # connections per process: size max_connections for replicas x workers x pool
+  # Timeouts (seconds; docs/configuration.md): RECEIPTDB_STATEMENT_TIMEOUT "30", RECEIPTDB_LOCK_TIMEOUT "5",
+  # RECEIPTDB_IDLE_IN_TRANSACTION_TIMEOUT "60", RECEIPTDB_CASCADE_TIMEOUT "600", RECEIPTDB_MODEL_TIMEOUT "60".
+  # Behind PgBouncer in transaction mode or RDS Proxy (docs/ops/postgres.md, "Connection poolers"):
+  # RECEIPTDB_POOLER: transaction
+  # RECEIPTDB_POOLER_PREPARED: "on"   # PgBouncer 1.22+ with max_prepared_statements above 0 only, never RDS Proxy
+  # RECEIPTDB_DIRECT_DSN goes in the secret, next to RECEIPTDB_DSN: a connection that bypasses the pooler;
+  # the index Job and the CronJobs use it too.
+  RECEIPTDB_SCAN: heuristics
+  # Rate limits per process (off by default). Behind the ingress, trust it to name the client first, or every
+  # client shares its address and the failed-authentication throttle would lock all out on one client's failures.
+  # The trusted set must hold no client: the server skips every trusted address in X-Forwarded-For from the right and
+  # takes the first one that isn't, so a client inside it (another pod, under the pod network's CIDR) picks its own
+  # address. Behind a proxy that replaces the header (ingress-nginx's default, Traefik's by default), "*" with a NetworkPolicy
+  # that admits only the controller; behind one that appends (ALB, Envoy and Istio), the proxy's own addresses: a
+  # controller on its own node pool or hostNetwork, never the pod network (docs/ops/security.md, "Rate limits"):
+  # RECEIPTDB_FORWARDED_ALLOW_IPS: "10.10.0.0/28"   # the ingress controller's own addresses, no client among them
+  # The chart ships no NetworkPolicy: that one is yours. A replacing proxy is safe only as the first hop (docs).
+  # RECEIPTDB_AUTH_FAILURES_PER_MINUTE: "30"     # per client address
+  # RECEIPTDB_RATE_LIMIT: "50"                   # requests a second per caller, each of replicas x workers
+  # The API key's rotation (RECEIPTDB_API_KEY_PREVIOUS and _UNTIL) goes in existingSecret beside RECEIPTDB_API_KEY.
+  # The image logs JSON lines (RECEIPTDB_LOG_FORMAT=json); RECEIPTDB_LOG_LEVEL: info (docs/ops/monitoring.md, "Logs").
+  # Tracing: RECEIPTDB_TRACING: "on" and OTEL_EXPORTER_OTLP_ENDPOINT (docs/ops/monitoring.md, "Tracing"; the image has the otel extra).
+
+service:
+  type: ClusterIP
+  port: 8321
+
+# Terminate TLS here or in front of the cluster: the API itself serves plain HTTP.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: receiptdb.example.com
+      paths: [{path: /, pathType: Prefix}]
+  tls: []
+
+resources:
+  requests: {cpu: 250m, memory: 512Mi}
+  # A cascade over 1M derived records needs about 1.6 GB in the replica running it.
+  limits: {memory: 2Gi}
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 8
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# Each API pod upgrades the schema in an init container (`receipt migrate`) before the API starts, so the startup probe
+# never times a migration: each pending one runs in its own transaction and is logged with its duration
+# (docs/ops/upgrading.md). With Vault Agent, its init container must run first (vault.hashicorp.com/agent-init-first, as
+# deploy/helm/examples/vault-agent.yaml sets). Off: the API's start upgrades the schema, under the startup probe.
+migrate:
+  initContainer: true
+
+# After every install and upgrade, a Job runs `receipt index build --all-tenants`: the search index
+# (HNSW) for every ledger that has outgrown exact search. It runs concurrently with traffic; on a
+# fresh install there's nothing to index yet and it finishes at once. Turn it off if you build the
+# index yourself, or run the API with RECEIPTDB_AUTO_INDEX=on instead (docs/ops/scaling.md).
+indexJob:
+  enabled: true
+  resources: {requests: {cpu: 250m, memory: 256Mi}}   # the build itself runs in Postgres
+  # A plain Job per revision, not a hook: `helm upgrade` doesn't wait for a long first build. Kubernetes removes each
+  # this long after it ends (succeeded or failed), so its logs can be read meanwhile.
+  ttlSecondsAfterFinished: 86400
+  # The longest a Job may run before Kubernetes stops it (failed, DeadlineExceeded), so one that never finishes (a
+  # sidecar that never exits, a build stuck behind a lock) isn't kept for ever: six hours, far beyond a first build of
+  # millions of vectors (minutes per million, docs/benchmarks.md). It is for a Job that hangs, not a limit to build
+  # within: stopping the Job stops the client, and PostgreSQL may carry a build already running to its end, so raise it
+  # (or set 0, no deadline) where a first build needs longer. The next upgrade's Job, under its own name, is unaffected.
+  activeDeadlineSeconds: 21600
+
+# Every day a CronJob runs `receipt retention --complete-only --all-tenants`: it completes the erasures a legal hold or
+# a retention requirement deferred, once nothing keeps them (a released hold, a requirement's period over or retired).
+# Nothing else does, so turn it off only if you run `receipt retention` yourself. It applies no age limit (that is
+# a policy of yours: a `jobs:` entry below).
+retentionJob:
+  enabled: true
+  schedule: "0 3 * * *"
+  resources: {requests: {cpu: 100m, memory: 256Mi}}
+
+# Personal-data detection (RECEIPTDB_SCAN=pii in env; docs/guides/content-safety.md, "Personal-data detection").
+pii:
+  # Presidio's analyzer as a Deployment and Service; every ReceiptDB container gets RECEIPTDB_PII_URL pointing at it
+  # unless env sets one. Off: Presidio runs in ReceiptDB's process (an image built with receiptdb[pii] and a model),
+  # or RECEIPTDB_PII_ENGINE=patterns in env runs the built-in patterns: no analyzer and no extra (no names).
+  analyzer:
+    enabled: false
+    image:
+      repository: ghcr.io/data-privacy-stack/presidio-analyzer
+      tag: "2.2.364"   # pinned: never latest, never the mcr.microsoft.com images (no longer updated)
+      # The tag's multi-platform index (`docker buildx imagetools inspect <repository>:<tag>`), pulled as tag@digest:
+      # the analyzer sees every source's text, and a tag can be moved (GB-20). A new tag needs its own digest.
+      digest: "sha256:ae8f6f111ac2f04e3fec552f7f80edd0dcbfa2dd69ee1b9e030475be31669885"
+    replicas: 1
+    resources: {requests: {cpu: 500m, memory: 1Gi}, limits: {memory: 2Gi}}   # about 800 MiB with the default model
+    # UK National Insurance numbers (UK_NINO): Presidio ships their recogniser off. true mounts its registry with the
+    # recogniser on (the rest Presidio's default for the tag above); also add UK_NINO to RECEIPTDB_PII_ENTITIES in env.
+    # The file (files/presidio-recognizers.yaml) is the pinned tag's: with another tag the render stops.
+    ukNino: false
+  # `receipt pii scan --all-tenants` after install and upgrade: the stored sources the detector hasn't analysed, in the
+  # default schema and every Enterprise tenant's. It relabels what it raises on and lapses approvals of answers built on
+  # them: on for the upgrade that turns the detector on, then off. [--rescan] analyses again what it raised on, under
+  # the allow and deny lists in force now (an allow-list entry added since clears what it raised).
+  scanJob:
+    enabled: false
+    args: []           # e.g. [--prefix, "s3://bucket/"] or [--rescan]
+    resources: {requests: {cpu: 500m, memory: 512Mi}}
+
+# Every workload's environment but the API's (the connectors, the jobs, the index Job, the watchers), over env: e.g. a
+# Vault login of their own (jobPodAnnotations, watcherPodAnnotations), or a sync's cascade ceiling,
+# RECEIPTDB_CASCADE_TIMEOUT (docs/enterprise/connectors/operations.md).
+jobEnv: {}
+
+# Scheduled housekeeping, each run as a CronJob with the same image, secret and env, e.g.:
+#   - {name: retention, schedule: "30 3 * * *", args: [receipt, retention, --all-tenants, --kind, answer, --older-than-days, "365"]}
+#   - {name: anchor-log, schedule: "0 * * * *", args: [receipt-ee, anchor-log]}
+#   - {name: index-prune, schedule: "30 3 * * *", args: [receipt, index, prune, --all-tenants]}
+#   - {name: sync-confluence-eng, schedule: "*/15 * * * *", args: [receipt-ee, sync, confluence, "<spaceId>", --space-principal, "group:eng", --name, confluence-eng, --interval, "900"]}
+jobs: []
+
+# Enterprise connectors with a change feed (SharePoint; Google Drive scoped by --drive-id or --folder-ids; S3, GCS and
+# Azure Blob with --events, their readers map mounted from a ConfigMap through extraVolumes), each run as a
+# Deployment of `receipt-ee sync … --watch` (added if missing): an incremental pass every --poll seconds (default 60) and
+# a full sync every --full-every (default 86400), so a revocation at the source reaches ReceiptDB within about a poll
+# (docs/enterprise/connectors/change-feeds.md, "Change-driven syncs"). Same image, secret, env and jobEnv as the CronJobs, e.g.:
+#   - {name: sync-drive-eng, args: [receipt-ee, sync, gdrive, --folder-ids, "<folderId>", --name, drive-eng]}
+#   - {name: sync-s3-docs, args: [receipt-ee, sync, s3, "<bucket>", --readers-map, /etc/receiptdb/readers.json,
+#      --events, "https://sqs.<region>.amazonaws.com/<account>/<queue>"]}
+#   - {name: sync-sharepoint-legal, args: [receipt-ee, sync, sharepoint, "<driveId>", --name, sharepoint-legal],
+#      resources: {requests: {cpu: 250m, memory: 1Gi}}, terminationGracePeriodSeconds: 120}
+# Each watcher has a liveness probe: restarted when no document, batch or change has been handled, and no wait ticked, for
+# `livenessSeconds` (default 900; raise it for an embedding model that takes longer over one batch).
+# Connectors without a feed (Confluence, Slack, the filesystem) stay CronJobs under `jobs:`.
+# `recheck: always` (or `behind`) on an entry passes --recheck: the API re-reads a document's permissions at the source
+# before returning a record from it (docs/enterprise/live-recheck.md, "The live recheck at the source"), and the API pods get
+# connectorSecret.
+connectors: []
+# Each `connectors:` entry's resources unless it sets its own (`resources: {}` for none). A watcher's memory is its
+# embedding model's (BAAI/bge-small-en-v1.5, the image's default: about 450 to 600 MB measured) and a batch's, whatever
+# the connector holds: a pass reads its state a page at a time (200,000 documents add under 10 MB). Requests
+# only: a limit the chart set would be the one a larger model or batch hits, OOM-killed with nothing saying why;
+# docs/enterprise/connectors/change-feeds.md, "Running it", says what a limit of yours should allow.
+connectorResources: {requests: {cpu: 100m, memory: 768Mi}}
+
+# The authorization engine's watcher (Enterprise, RECEIPTDB_AUTHZ_ENGINE; docs/enterprise/engine-readers.md, "A document's readers
+# from the engine"): a Deployment of one `receipt-ee authz watch`, needed by any connector synced with --engine-readers.
+# It reads the engine's change feed every --poll seconds (default 60) and relabels the documents each change reaches, in
+# every tenant's schema, and reads every document's readers again every --reconcile-every (default 86400). It takes
+# RECEIPTDB_AUTHZ_* from the API's secret and env, e.g. {enabled: true, args: [--poll, "30"]}.
+authzWatch:
+  enabled: false
+  args: []
+  resources: {}
+  terminationGracePeriodSeconds: 60
+
+# A Secret with the connectors' source tokens (GRAPH_ACCESS_TOKEN, SHAREPOINT_ACCESS_TOKEN, GOOGLE_ACCESS_TOKEN,
+# CONFLUENCE_URL, CONFLUENCE_EMAIL, CONFLUENCE_API_TOKEN, SLACK_BOT_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
+# AWS_SESSION_TOKEN, AZURE_STORAGE_ACCESS_TOKEN, AZURE_STORAGE_SAS_TOKEN, AZURE_STORAGE_KEY), kept out of existingSecret so that the API pods don't hold
+# them: loaded into the connectors: Deployments and the `receipt-ee sync` jobs:, and into the API pods only while a
+# connector is rechecked at the source (a connectors: entry with `recheck`, or recheckInApi). Read-only tokens; the
+# API reads the token of each connector type it rechecks, one per type, never SHAREPOINT_ACCESS_TOKEN (the SharePoint
+# sync's, for its site groups' members; docs/ops/helm.md).
+connectorSecret: ""
+# The API pods get connectorSecret for a connector run under jobs: with --recheck (a CronJob the chart can't read).
+recheckInApi: false
+
+# The Prometheus Operator's scrape of /metrics, as a ServiceMonitor (its CRD needed). With the API authenticated,
+# /metrics answers 401 without RECEIPTDB_METRICS_TOKEN: put that token in existingSecret too, and name the
+# key holding it here, so the scrape brings it. Off by default.
+serviceMonitor:
+  enabled: false
+  labels: {}         # e.g. {release: kube-prometheus-stack}, so the operator's serviceMonitorSelector picks it up
+  interval: 30s
+  tokenSecretKey: RECEIPTDB_METRICS_TOKEN   # the key in existingSecret holding the metrics token; "" for none
+
+# Prometheus alerts, as a PrometheusRule (needs the Prometheus Operator's CRDs, and a Prometheus that scrapes the
+# API's /metrics; docs/ops/monitoring.md, "Metrics"). Off by default.
+prometheusRule:
+  enabled: false
+  labels: {}    # e.g. {release: kube-prometheus-stack}, so the operator's ruleSelector picks the rule up
+  # Enterprise connectors: alert when a connector's syncs haven't succeeded for this many of its intervals
+  # (`receipt-ee sync --interval`, default 3600 s; a watcher's --poll), and when a connector with a change feed has
+  # held an item it can't apply for this many of its full syncs (--full-every).
+  connectorMissedIntervals: 3
+  # Enterprise connectors: alert when each sync for this long has had documents fail (a pass whose every document
+  # failed is also `failed`, which the overdue alert counts; this one catches failures beside documents that synced).
+  connectorErrorsFor: 6h
+  # The authorization engine's watcher (authzWatch) uses the same N: alert when its feed hasn't been read to its end
+  # for N of its --poll, and when an engine object has failed to apply for N polls (for 15 minutes).
+  # The live recheck at the source: alert when more than this share of a connector's rechecks get no answer
+  # (error, timeout, throttled) for 10 minutes; any `unconfigured` outcome alerts at once.
+  recheckFailingShare: 0.05
+  # The OneTrust poller (RECEIPTDB_ONETRUST_URL): alert when no poll has succeeded for this many of its intervals
+  # (RECEIPTDB_ONETRUST_POLL_SECONDS, default 300 s).
+  onetrustMissedIntervals: 3
+  # Enterprise chain: alert when a tenant's oldest unchained event is this old (seconds; the chainer runs every RECEIPTDB_CHAIN_INTERVAL, 1 s).
+  chainLagSeconds: 600
+  # Webhooks: alert when a tenant's (or the default schema's) oldest undelivered event is this old (seconds).
+  webhookLagSeconds: 3600
+  # The personal-data detector (RECEIPTDB_SCAN=pii): alert (severity info) when a proposed data subject has waited this
+  # long for a person to promote or dismiss it (seconds; a week).
+  piiCandidatesWaitingSeconds: 604800
+  # LLM observability tools (RECEIPTDB_ANSWER_SPANS_*): alert when a sink's oldest event not yet passed is this old
+  # (seconds), since erasures' deletions of traces wait behind it; an erasure a tool refused alerts after 5 minutes.
+  answerSpansLagSeconds: 3600
+  # Scheduled imports (`receipt import` on a cron): alert when an import's last ok run is older than this (seconds;
+  # e.g. 172800, two days, for a daily job). 0 (the default): no alert, since a one-off import would alert for ever.
+  importSuccessAgeSeconds: 0
+  # Ingestion scanners (RECEIPTDB_SCAN): alert when a source a scanner flagged or couldn't screen has waited this long for
+  # review (seconds; a day). docs/runbooks/quarantine.md.
+  scannerHoldsSeconds: 86400
+  # Deferred DSR requests: alert when one's records have been free to erase this long and no `receipt retention` run
+  # has erased them (seconds; two days, two missed daily runs), and when a platform hasn't been told a request's
+  # deferral or completion this long (seconds). A request a legal hold defers never alerts. docs/runbooks/dsr-deferred.md.
+  dsrDueSeconds: 172800
+  dsrUnreportedSeconds: 3600
+  # The re-derivation queue: alert when a derivative has waited this long to be rebuilt (seconds). 0 (the default): no
+  # alert, since the queue is drained by your own worker (`rederive()`, /v1/rederive), which most deployments don't run.
+  rederiveOldestSeconds: 0
+  # The database (docs/runbooks/database-failover.md): set true where a synchronous standby is your HA (Patroni,
+  # CloudNativePG), and ReceiptDBSynchronousReplicationLost fires whenever no standby confirms commits. Left false, it
+  # fires only after a standby did in the last week (a fall back to asynchronous), since a single node and
+  # storage-level managed HA (RDS Multi-AZ, Cloud SQL) always read 0.
+  synchronousStandby: false
+  # Where each Community alert's runbook_url points: empty, this release's pages in the public repository
+  # (https://github.com/counterfoillabs/receiptdb/blob/v<appVersion>/docs/runbooks); set it to a mirror behind your
+  # firewall (a copy of docs/runbooks/ served as is), and each alert links <runbookBaseUrl>/<page>.md.
+  runbookBaseUrl: ""
+
+podAnnotations: {}
+# The Jobs' pod annotations: the index Job's, the CronJobs' and the `pii scan` Job's. Never copied from
+# podAnnotations: a Vault Agent injected as a sidecar keeps a Job's pod from completing (a CronJob under Forbid never
+# runs again; the index Job would never finish, each revision's kept running until removed by hand), so here the Agent needs
+# vault.hashicorp.com/agent-pre-populate-only: "true" (an init container only).
+jobPodAnnotations: {}
+# The watcher Deployments' pod annotations: the connector watchers' (connectors:) and the authorization watcher's.
+# Unset, they take jobPodAnnotations; {} gives them none. They run for ever, so an Agent there should be a sidecar
+# (no agent-pre-populate-only): an init container renders a rotated database password once, and the watcher's next
+# new connection fails until the pod restarts. deploy/helm/examples/vault-agent.yaml sets all three.
+watcherPodAnnotations: null
+nodeSelector: {}
+tolerations: []
+affinity: {}

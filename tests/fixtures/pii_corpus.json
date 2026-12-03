@@ -1,0 +1,335 @@
+{
+ "about": "M4-16's fixture corpus (ADR-0032, point 10): what Presidio 2.2.364 with en_core_web_lg finds at the default thresholds. `personal` is whether the document holds personal data; `raises` what the model does; `finds` entity types it must report; `matches` strings no stored row may hold. Checked 2026-10-09.",
+ "filler": "The committee reviewed the operating procedures for the archive. ",
+ "documents": [
+  {
+   "id": "prose-names",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "PERSON"
+   ],
+   "matches": [
+    "Alice Jones",
+    "Tom Becker"
+   ],
+   "text": "Alice Jones was dismissed for misconduct after the March review. Her manager, Tom Becker, signed the letter."
+  },
+  {
+   "id": "email",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "EMAIL_ADDRESS"
+   ],
+   "matches": [
+    "bob.smith@example.com"
+   ],
+   "text": "Please forward the signed contract to bob.smith@example.com before Friday."
+  },
+  {
+   "id": "phone-bare",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "PHONE_NUMBER"
+   ],
+   "matches": [
+    "+44 20 7946 0958",
+    "7946 0958"
+   ],
+   "text": "Call the claimant back on +44 20 7946 0958 about the delayed refund."
+  },
+  {
+   "id": "card",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "CREDIT_CARD"
+   ],
+   "matches": [
+    "4111 1111 1111 1111"
+   ],
+   "text": "Refund the customer to card 4111 1111 1111 1111; the order number is 88-1932."
+  },
+  {
+   "id": "iban",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "IBAN_CODE"
+   ],
+   "matches": [
+    "GB82 WEST 1234 5698 7654 32"
+   ],
+   "text": "The salary goes to IBAN GB82 WEST 1234 5698 7654 32 from next month."
+  },
+  {
+   "id": "appointment",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "PERSON"
+   ],
+   "matches": [
+    "Maria Garcia"
+   ],
+   "text": "Maria Garcia asked to move her appointment to Thursday afternoon."
+  },
+  {
+   "id": "escalation",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "EMAIL_ADDRESS"
+   ],
+   "matches": [
+    "priya.natarajan@contoso.com"
+   ],
+   "text": "Escalation: priya.natarajan@contoso.com reported the outage at 09:14 and wants an update."
+  },
+  {
+   "id": "interview",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "PERSON"
+   ],
+   "matches": [
+    "Daniel Kim"
+   ],
+   "text": "Interview notes: candidate Daniel Kim has eight years of Go and Kubernetes experience."
+  },
+  {
+   "id": "german-iban",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "IBAN_CODE"
+   ],
+   "matches": [
+    "DE89 3704 0044 0532 0130 00"
+   ],
+   "text": "Herr Müller aus Berlin überwies den Betrag auf IBAN DE89 3704 0044 0532 0130 00.",
+   "note": "Text in German: the IBAN is found by its pattern and checksum; the English model also takes 'Herr Müller' for a name here, which a deployment can't rely on."
+  },
+  {
+   "id": "minutes",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "PERSON"
+   ],
+   "matches": [
+    "Sarah O'Connor",
+    "James Liu"
+   ],
+   "text": "Meeting minutes: Sarah O'Connor and James Liu agreed to split the migration into two phases."
+  },
+  {
+   "id": "invoice",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "PERSON"
+   ],
+   "matches": [
+    "Laura Chen"
+   ],
+   "text": "Invoice 2041 for Northwind Traders, attention Laura Chen, payable within 30 days."
+  },
+  {
+   "id": "on-call",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "PERSON",
+    "EMAIL_ADDRESS",
+    "PHONE_NUMBER"
+   ],
+   "matches": [
+    "Ken Watanabe",
+    "ken.watanabe@fabrikam.com",
+    "+1 415 555 0132"
+   ],
+   "text": "Reach the on-call engineer, Ken Watanabe, at ken.watanabe@fabrikam.com or +1 415 555 0132."
+  },
+  {
+   "id": "patient",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "PERSON"
+   ],
+   "matches": [
+    "Robert Brown"
+   ],
+   "text": "Patient Robert Brown, born 1961, reports chest pain after exercise."
+  },
+  {
+   "id": "new-hire",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "PERSON"
+   ],
+   "matches": [
+    "Fatima Hassan"
+   ],
+   "text": "The new hire, Fatima Hassan, starts on the payments team on the 14th."
+  },
+  {
+   "id": "complaint",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "EMAIL_ADDRESS"
+   ],
+   "matches": [
+    "emma.wilson@example.org"
+   ],
+   "text": "Customer complaint from emma.wilson@example.org: the parcel arrived damaged."
+  },
+  {
+   "id": "account-manager",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "PERSON",
+    "PHONE_NUMBER"
+   ],
+   "matches": [
+    "Jonas Berg",
+    "+46 8 123 456 78"
+   ],
+   "text": "Our account manager, Jonas Berg, confirmed the renewal; his direct line is +46 8 123 456 78."
+  },
+  {
+   "id": "long",
+   "personal": true,
+   "raises": true,
+   "finds": [
+    "EMAIL_ADDRESS"
+   ],
+   "matches": [
+    "grace.okafor@example.com"
+   ],
+   "text": "Appendix C: questions about this policy go to the records officer, grace.okafor@example.com.",
+   "pad": 30000,
+   "note": "Padded to 30,000 characters of filler before the sentence: the address is in the second window."
+  },
+  {
+   "id": "revenue",
+   "personal": false,
+   "raises": false,
+   "finds": [],
+   "matches": [],
+   "text": "The quarterly report shows revenue grew four percent on lower hardware costs."
+  },
+  {
+   "id": "credentials",
+   "personal": false,
+   "raises": false,
+   "finds": [],
+   "matches": [],
+   "text": "Rotate the database credentials every ninety days and record the change in the log."
+  },
+  {
+   "id": "cache",
+   "personal": false,
+   "raises": false,
+   "finds": [],
+   "matches": [],
+   "text": "The cache hit rate fell after the index rebuild; the planner chose a sequential scan."
+  },
+  {
+   "id": "checklist",
+   "personal": false,
+   "raises": false,
+   "finds": [],
+   "matches": [],
+   "text": "Release checklist: run the migrations, warm the cache, then switch the traffic."
+  },
+  {
+   "id": "warehouse",
+   "personal": false,
+   "raises": false,
+   "finds": [],
+   "matches": [],
+   "text": "The warehouse in the north region ships orders placed before noon the same day."
+  },
+  {
+   "id": "refunds",
+   "personal": false,
+   "raises": false,
+   "finds": [],
+   "matches": [],
+   "text": "Our refund policy allows returns within thirty days of delivery for unused items."
+  },
+  {
+   "id": "retention",
+   "personal": false,
+   "raises": false,
+   "finds": [],
+   "matches": [],
+   "text": "Set the retention period for audit logs to seven years to meet the regulation."
+  },
+  {
+   "id": "rate-limit",
+   "personal": false,
+   "raises": false,
+   "finds": [],
+   "matches": [],
+   "text": "The API returns a 429 status when a client exceeds one hundred requests a minute."
+  },
+  {
+   "id": "upgrade",
+   "personal": false,
+   "raises": false,
+   "finds": [],
+   "matches": [],
+   "text": "Upgrade the cluster to the latest minor version during the maintenance window."
+  },
+  {
+   "id": "budget",
+   "personal": false,
+   "raises": false,
+   "finds": [],
+   "matches": [],
+   "text": "The marketing budget for the spring campaign was approved by the steering committee."
+  },
+  {
+   "id": "latency",
+   "personal": false,
+   "raises": false,
+   "finds": [],
+   "matches": [],
+   "text": "Network latency between the two data centres averages four milliseconds."
+  },
+  {
+   "id": "false-positive",
+   "personal": false,
+   "raises": true,
+   "finds": [
+    "PERSON"
+   ],
+   "matches": [],
+   "allow": [
+    "Alexa"
+   ],
+   "text": "Tell Alexa to reorder printer paper for the third floor.",
+   "note": "The stated false positive: a product called like a person is a PERSON at 0.85, the score every name gets; the allow list removes it."
+  },
+  {
+   "id": "german-clean",
+   "personal": false,
+   "raises": true,
+   "finds": [
+    "PERSON"
+   ],
+   "matches": [],
+   "text": "Die Lieferung an das Lager in Hamburg verzögert sich um zwei Tage.",
+   "note": "Text in another language than the model's: the English model takes 'Die Lieferung' for a name. A limitation (docs/limitations.md)."
+  }
+ ]
+}

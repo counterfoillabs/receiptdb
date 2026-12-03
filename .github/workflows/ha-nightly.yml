@@ -1,0 +1,100 @@
+name: Failover pair
+
+# The failover pair on Linux (roadmap M5-46 piece 8a, decision 116 (b); `bench/faults/pair.py`): a primary and a
+# streaming standby in Docker, started, killed, black-holed and promoted by the harness itself, so the job needs no
+# services. Two steps: tests/test_failover_pair.py opted in (RECEIPTDB_HA_TESTS=1; its four cases, each on a pair of
+# its own: a synchronous commit waits for its standby and survives SIGKILL and promotion, the VIP follows the promotion,
+# a stale VIP's commit waits in SyncRep, an asynchronous pair loses the tail its standby never had), then a short
+# `bench/faults/failover.py` run in synchronous mode, `receipt serve` through the VIP with writers and an eraser, the
+# primary killed three times (one pair a run), which fails on any acknowledged write or erasure the promoted standby
+# doesn't have. Nightly, by hand, and on a pull request whose diff touches the code a failover exercises: the
+# incarnation and its feed fork (incarnation.py, migrations 0032 and 0033), the pool's primary checks (pooling.py),
+# replication.py, and the harness. The pair's ports sit below the runner's ephemeral range; the runs' reports and
+# server logs are uploaded whatever the outcome, and a scheduled run that fails opens an issue, or comments on the one
+# already open.
+on:
+  schedule:
+    - cron: "41 2 * * *"  # nightly (decision 82)
+  pull_request:
+    paths:
+      - receiptdb/incarnation.py
+      - receiptdb/migrations/0032_incarnation.sql
+      - receiptdb/migrations/0033_feed_fork.sql
+      - receiptdb/pooling.py
+      - receiptdb/replication.py
+      - bench/faults/**
+      - tests/test_failover_pair.py
+      - tests/test_physical_restore.py
+      - tests/test_standby_loss.py
+      - .github/workflows/ha-nightly.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pair:
+    concurrency: { group: "ha-${{ github.event_name }}-${{ github.ref }}", cancel-in-progress: true }
+    runs-on: ubuntu-24.04
+    # About 2.5 minutes on CI's runner (2026-12-01: the seven cases 42 s, the three runs 88 s); a laptop's Docker took
+    # about 5 for four cases and the runs, and a hung pair stops at this, not at the 6-hour default.
+    timeout-minutes: 25
+    env:
+      RECEIPTDB_TEST_STRICT_SKIPS: "1"  # a skip here fails the job unless tests/skips.py allows it (M5-12)
+      RECEIPTDB_HA_TESTS: "1"
+      RECEIPTDB_HA_PROJECT: nsha-ci  # pair.py's compose project (it must start with nsha), the cases' and the runs'
+      RECEIPTDB_HA_PORT_BASE: "24760"  # the primary, the standby and two VIPs; failover.py's API on the sixth
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - name: Install
+        run: uv sync --frozen --extra dev --extra server
+      - name: The image  # the pair's, by the digest .github/service-images.txt pins, tagged with the name pair.py runs
+        run: |
+          ref=pgvector/pgvector:pg17
+          digest=$(sed -n "s|^$ref@||p" .github/service-images.txt)
+          docker pull -q "$ref@$digest" && docker tag "$ref@$digest" "$ref"
+      - name: The failover pair's cases (each starts and removes its own pair)
+        run: python -m pytest -v --durations=10 tests/test_failover_pair.py tests/test_physical_restore.py tests/test_standby_loss.py
+      - name: Failover under load, synchronous, three kills; fails on any acknowledged write lost
+        env:  # the runner context exists only in a step's env, not a job's (a job-level one fails the workflow file)
+          OUT: ${{ runner.temp }}/failover
+        run: |
+          python -m bench.faults.failover --mode sync --runs 3 --erase-docs 200 --warmup 5 --after 8 \
+            --project "$RECEIPTDB_HA_PROJECT" --port-base "$RECEIPTDB_HA_PORT_BASE" --api-port $((RECEIPTDB_HA_PORT_BASE + 5)) --out "$OUT"
+          jq -r '"\(.run): \(.writes_acked) writes and \(.erasures_acked) erasures acknowledged; lost \(.lost_writes) and \(.lost_erasures); first write \(.first_success_after_repoint) s after the repoint"' \
+            "$OUT"/*/report.json | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -s -e 'length == 3 and all(.[]; .writes_acked > 0 and .erasures_acked > 0 and .lost_writes == 0
+                    and .lost_erasures == 0 and .first_success_after_repoint != null)' "$OUT"/*/report.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: failover
+          path: ${{ runner.temp }}/failover/  # each run's report.json, calls.jsonl and server.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  pair-issue:  # as the fault histories' nightly: one issue, commented on while it stays open
+    needs: pair
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    permissions: { issues: write }
+    steps:
+      - name: Open or update an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly failover pair failed"
+          n=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          body="The run of $(date -u +%F) failed on ${GITHUB_SHA::7}: $RUN. The job's log names the case or the run; the failover artifact has each run's report, calls and server log."
+          if [ -n "$n" ]; then gh issue comment "$n" --body "$body"; else gh issue create --title "$title" --body "$body"; fi

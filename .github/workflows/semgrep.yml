@@ -1,0 +1,26 @@
+name: Semgrep
+
+# Semgrep's open-source engine over the shipped code (M5-44, decision 100: Community 1.0.0's security gate in place of
+# the paid pentest), failing on an ERROR finding the baselines don't accept (security/semgrep-baseline.toml, and
+# the other edition's beside its code). A workflow of its own, as secrets.yml: ci.yml skips a pull request of only site/ (the
+# site's scripts are scanned) and security.yml runs on its inputs alone. No paths filter, a minute, no services. The
+# engine's image is pinned by digest and the rules by commit (scripts/scan-semgrep.py); no account, no token, no
+# upload: the container runs with no network, metrics and the version check off.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  semgrep:
+    concurrency: { group: "semgrep-${{ github.ref }}", cancel-in-progress: true }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: No new ERROR finding (scripts/scan-semgrep.py)
+        run: python3 scripts/scan-semgrep.py  # the runner's Python 3.12, the standard library only

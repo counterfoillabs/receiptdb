@@ -1,0 +1,141 @@
+[project]
+name = "receiptdb"
+dynamic = ["version"]
+description = "Provenance-native storage for AI-derived data: receipts, label inheritance, cascading retraction and policy-filtered retrieval on PostgreSQL."
+readme = "README.pypi.md"
+license = "FSL-1.1-ALv2"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.12"
+authors = [{ name = "Counterfoil Labs" }]
+keywords = ["provenance", "data-lineage", "rag", "ai-agents", "langchain", "llamaindex", "haystack", "semantic-kernel", "agent-memory", "vector-search", "data-governance", "postgresql", "pgvector"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Database",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = ["psycopg[binary]>=3.2"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-timeout>=2.3", "httpx>=0.27", "hypothesis>=6.100", "schemathesis>=4.0", "ruff>=0.6",
+       "standardwebhooks>=1.0",  # a receiver's library verifies the deliveries (ADR-0028)
+       "jsonschema>=4.18",  # the OpenLineage export validated against the specification's schemas (M3-08)
+       "pypdf>=6.21.4",  # the connectors' bounded PDF reading tested (M4-53; the `pdf` extra's)
+       "pyyaml>=6",  # tests/test_workflows.py reads the workflows (EU-2: it came through langchain alone, so a dev-only set skipped it)
+       "markdown-it-py>=3"]  # scripts/build-start.py renders receiptdb.ai/start from the guide (M6-16, EX-9)
+live = ["anthropic>=1.8", "sentence-transformers>=6"]
+anthropic = ["anthropic>=1.8"]  # the Enterprise image's default model provider (docs/configuration.md, "The model"), locked with the rest (M5-04)
+langchain = ["langchain-core>=1.0"]
+demo = ["langchain-core>=1.0", "numpy>=2"]  # make demo-web: step 4's plain stack, LangChain's InMemoryVectorStore (its search needs numpy; M6-26)
+langgraph = ["langgraph-checkpoint>=4"]  # receiptdb.integrations.langgraph: the BaseStore adapter (M3-12)
+llamaindex = ["llama-index-core>=0.14"]
+haystack = ["haystack-ai>=3.3"]  # receiptdb.integrations.haystack: a DocumentStore and retrievers (M4-19)
+semantic-kernel = ["semantic-kernel>=1.45"]  # receiptdb.integrations.semantic_kernel: a vector store (M4-19). It pins mcp<2, which the server and mcp extras (mcp>=2.2) can't share an environment with
+mcp = ["mcp>=2.2", "sentence-transformers>=6"]
+bedrock = ["boto3>=1.34"]
+otel = ["opentelemetry-api>=1.25", "opentelemetry-sdk>=1.25", "opentelemetry-exporter-otlp>=1.25"]  # RECEIPTDB_TRACING=on; answer spans (M3-07: the exporter brings opentelemetry-proto)
+client = ["httpx>=0.27"]
+importers = ["httpx>=0.27"]  # `receipt import` from Pinecone, Weaviate and Qdrant over their HTTP APIs (M3-16)
+promptguard = ["transformers>=4.46", "torch>=2.3"]  # RECEIPTDB_SCAN=prompt-guard: Meta's Prompt Guard 2 in-process (M3-11)
+pii = ["presidio-analyzer>=2.2"]  # RECEIPTDB_SCAN=pii: Presidio in-process, plus a spaCy model (M4-16, ADR-0032)
+pdf = ["pypdf>=6.21.4"]  # the decoding limits the parse bounds rely on, every filter's and a chain's (EB-5, EB-6, EB-9)
+office = ["python-docx>=1.1", "python-pptx>=1.0"]
+server = ["fastapi>=0.118", "uvicorn[standard]>=0.30", "psycopg-pool>=3.3", "prometheus-client>=0.20", "httpx>=0.27", "mcp>=2.2",
+          "pyjwt[crypto]>=2.8"]  # Transcend's webhook is signed with ES384 (receiptdb.dsr, M3-09)
+bench = ["numpy>=2", "pyarrow>=15", "receiptdb[live]", "py-spy>=0.4"]  # py-spy: run-all.sh's profiles (M4-37)
+examples = [
+    "receiptdb[live,langchain,llamaindex]",
+    "langchain-text-splitters>=1.0",
+    "langchain-huggingface>=1.0",
+    "llama-index-embeddings-huggingface>=0.6",
+]
+
+# Locked too, never published (PEP 735): the tools CI and the release jobs install (M5-04, uv.lock).
+[dependency-groups]
+ci = ["playwright>=1.40"]
+release = ["build>=1.2", "twine>=6", "pip-audit>=2.7", "pip-licenses>=5"]
+bench-smoke = ["numpy>=2"]  # bench-smoke.yml, beside dev and server (the bench extra would bring live)
+parity = ["pytest>=8", "markdown-it-py>=3"]  # docs-parity.yml: its tests beside the package's one dependency, no extra (markdown-it for test_version's rebuild of /start)
+image-lock = ["packaging>=24"]  # scripts/check-image-lock.py in ci.yml's docker job, beside the images it built
+supply-chain = ["pytest>=8", "pyyaml>=6", "packaging>=24", "pip-audit>=2.7"]  # security.yml: the workflow and lock tests (EU-2) and scripts/audit-deps.py (M5-04 piece 3)
+coverage = ["coverage[toml]>=7.17"]  # ci.yml: line coverage on the legs and the `coverage` job's check (M5-12)
+
+[project.urls]
+Homepage = "https://counterfoillabs.com"
+Documentation = "https://github.com/counterfoillabs/receiptdb/tree/main/docs"
+Source = "https://github.com/counterfoillabs/receiptdb"
+Issues = "https://github.com/counterfoillabs/receiptdb/issues"
+Changelog = "https://github.com/counterfoillabs/receiptdb/blob/main/CHANGELOG.md"
+
+[project.scripts]
+receipt = "receiptdb.cli:main"
+
+[build-system]
+requires = ["setuptools>=77.0.3"]  # the SPDX `license` string (PEP 639)
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+# The data directories are declared packages (namespace packages, no __init__.py) so setuptools ships them without
+# its "absent from the `packages` configuration" warning; their files are listed against them in package-data.
+packages = ["receiptdb", "receiptdb.integrations", "receiptdb.migrations"]
+
+[tool.setuptools.dynamic]
+version = { attr = "receiptdb._version.__version__" }
+
+[tool.setuptools.package-data]
+receiptdb = ["schema.sql"]
+"receiptdb.migrations" = ["*.sql", "README.md"]
+
+# uv.lock (M5-04, decision 66 (b)): one universal lock for Linux and macOS, installed with `uv sync --frozen` by the
+# Makefile and the images (CI from M5-04's piece 2). `make lock` updates it; `internal/development-notes.md` says how.
+# Enterprise (ee/) is not in it: its dependencies are inside the server extra's closure, so it installs on top with
+# `uv pip install --no-deps` and the lock names no Enterprise package (tests/test_lockfile.py).
+[tool.uv]
+environments = ["sys_platform == 'linux'", "sys_platform == 'darwin'"]
+# Semantic Kernel pins mcp<2, which the server and mcp extras (mcp>=2.2) can't share an environment with: the lock forks.
+conflicts = [
+    [{ extra = "semantic-kernel" }, { extra = "server" }],
+    [{ extra = "semantic-kernel" }, { extra = "mcp" }],
+]
+
+# torch from the CPU index on Linux (G-17): the default Linux wheel brings CUDA's nvidia-* packages, several GB.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+# A test that hangs fails at 120 s with its stack instead of holding a CI leg for an hour (M4-22, the process audit PA-3).
+timeout = 120
+markers = [
+    "timing: depends on a clock, a background thread or a pooler's release of a lock; the nightly job repeats these ten times in both pooler modes (internal/development-notes.md, Test rules)",
+]
+
+
+# Line coverage (M5-12): CI's legs start it through a .pth hook (coverage.process_startup) with COVERAGE_PROCESS_START
+# set on the Test step alone, so `receipt` subprocesses are measured and the run line the export rewrites stays as it
+# is. Only this checkout's files count: the upgrade tests run past releases' trees in subprocesses, so `source` names
+# directories under RECEIPTDB_SRC (the workspace on CI; `.` otherwise), not packages. sysmon (PEP 669): about +0% on
+# Python 3.12, where branch coverage would take the tracer (+35 to +45%). `scripts/check-coverage.py` checks the
+# floors in tests/coverage_floors.json.
+[tool.coverage.run]
+source = ["${RECEIPTDB_SRC-.}/receiptdb"]
+core = "sysmon"
+parallel = true
+relative_files = true
+disable_warnings = ["module-not-imported", "no-data-collected", "module-not-measured"]
+
+[tool.coverage.paths]  # the runner's workspace, a laptop's checkout and a subprocess's absolute paths, to one name
+receiptdb = ["receiptdb/", "*/receiptdb/"]
+
+[tool.ruff]
+line-length = 130
+
+[tool.ruff.lint]
+# Pyflakes (undefined names, a local import shadowing a global, unused imports), syntax errors, and
+# mutable defaults. Style is left to review.
+select = ["F", "E9", "B006", "G001", "G002", "G003", "G004"]  # G: a log template is a constant, its values arguments (ADR-0034)

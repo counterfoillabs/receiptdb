@@ -1,0 +1,5 @@
+# Accepted ZAP findings (roadmap M5-04 piece 4; scripts/zap-scan.sh turns each into an alertFilter). Each entry: the
+# rule's id, optionally the URL regex it applies to, the risk it becomes ("False Positive", or a lower risk), and the
+# same fields as the other ignore files (tests/test_security_ignores.py): reason, accepted_by, date, expires (at most
+# 90 days on). An expired entry is not applied.
+filters: []

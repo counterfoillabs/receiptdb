@@ -1,0 +1,177 @@
+name: Security
+
+# The supply-chain checks (M5-04, the supply-chain design's sections 4 and 6), one job so the per-job rounding
+# is paid once. On a pull request or a push to main that changes one of their inputs, in seconds and with no services:
+# `uv.lock` is current for pyproject.toml, every `uses:` in the workflows is pinned to a commit SHA with its version as a
+# comment, every job runs on a pinned runner image, and the tests that read the workflows, the Dockerfiles and the lock
+# run (ci.yml's Python legs skip a Dockerfile-only pull request, EU-2). The dependency and secret scans join this job in
+# M5-04's piece 3 (built: pip-audit over both locked sets and Trivy over the lock's runtime set here, Trivy over the images in ci.yml's
+# docker job, gitleaks over each pull request's commits in secrets.yml (M5-28), a weekly job in the public
+# repository).
+on:
+  push:
+    branches: [main]
+    paths:  # what the job reads (EU-1), the same list on both triggers: a push that changes none, a handoff's say, runs nothing
+      - "**/pyproject.toml"
+      - uv.lock
+      - "**/Dockerfile*"
+      - Makefile
+      - ".github/**"
+      - "scripts/community/**"
+      - scripts/check-actions-pinned.py
+      - scripts/check-image-lock.py
+      - bench/setup-server.sh
+      - tests/test_workflows.py
+      - tests/test_lockfile.py
+      - "security/**"
+      - scripts/audit-deps.py
+      - scripts/scan-trivy.sh
+      - scripts/scan-semgrep.py
+      - tests/test_security_ignores.py
+  pull_request:
+    paths:
+      - "**/pyproject.toml"
+      - uv.lock
+      - "**/Dockerfile*"
+      - Makefile
+      - ".github/**"
+      - "scripts/community/**"
+      - scripts/check-actions-pinned.py
+      - scripts/check-image-lock.py
+      - bench/setup-server.sh
+      - tests/test_workflows.py
+      - tests/test_lockfile.py
+      - "security/**"
+      - scripts/audit-deps.py
+      - scripts/scan-trivy.sh
+      - scripts/scan-semgrep.py
+      - tests/test_security_ignores.py
+  schedule:  # weekly, in the public repository only (the job's guard): new advisories against the released tree
+    - cron: "17 5 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  supply-chain:
+    if: github.event_name != 'schedule'
+    concurrency: { group: "security-${{ github.ref }}-supply-chain", cancel-in-progress: true }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - name: The lock is current  # a range changed in pyproject.toml without `make lock` fails here
+        run: uv lock --check
+      - name: Actions pinned by SHA, runners by version
+        run: python3 scripts/check-actions-pinned.py  # the standard library only
+      - name: The workflows', the Dockerfiles' and the lock's tests, and every accepted finding's reason and expiry
+        run: uv sync --frozen --only-group supply-chain && python -m pytest -q --noconftest tests/test_workflows.py tests/test_lockfile.py tests/test_security_ignores.py
+      # M5-04 piece 3 (design section 4): known vulnerabilities in the locked sets (a fixed one in what the images ship
+      # fails; the rest warn), and Trivy over the lock's runtime set as a second database (EZ-4)
+      - name: Known vulnerabilities in the lock (scripts/audit-deps.py, both sets)
+        run: python scripts/audit-deps.py
+      - name: Known vulnerabilities in the lock (Trivy, the runtime set)
+        run: scripts/scan-trivy.sh fs-runtime
+
+  zap:
+    # The ZAP API scan (M5-04 piece 4, design section 5): the Community server on its own database, every route the
+    # live document lists (a superset of the frozen stable surface, checked first), seeded, actively scanned, failing
+    # on a High left after security/zap-alert-filters.yaml. By hand here (25 minutes against the minutes, decision 79),
+    # and weekly in the public repository, where the minutes are free; never on a pull request.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.repository == 'counterfoillabs/receiptdb')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env: { POSTGRES_USER: receipt, POSTGRES_PASSWORD: receipt, POSTGRES_DB: receipt }
+        ports: ["54329:5432"]
+        options: --health-cmd "pg_isready -U receipt -d receipt" --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      RECEIPTDB_DSN: postgresql://receipt:receipt@localhost:54329/receipt
+      RECEIPTDB_API_KEY: zap-scan-key  # the job's own throwaway server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - run: uv sync --frozen --extra server --group supply-chain  # the server and the plan's PyYAML, from the lock
+      - name: The server
+        run: |
+          receipt serve --port 8321 > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8321/health && break; sleep 1; done
+      - name: The scan covers the frozen surface
+        run: python scripts/check-zap-surface.py http://localhost:8321
+      - name: The seed
+        run: python scripts/zap-seed.py http://localhost:8321 "$RUNNER_TEMP/seed.json"  # created 0600 (FD-11)
+      - name: The scan
+        # with the server's log: fails unless every operation was reached past authentication (FD-1)
+        run: |
+          SERVER_LOG="$RUNNER_TEMP/server.log" scripts/zap-scan.sh http://localhost:8321 "$RUNNER_TEMP/seed.json" "$RUNNER_TEMP/zap"
+      - name: The server's log beside the reports
+        if: always()
+        run: mkdir -p "$RUNNER_TEMP/zap" && cp "$RUNNER_TEMP/server.log" "$RUNNER_TEMP/zap/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: zap-community, path: "${{ runner.temp }}/zap" }
+
+  weekly:
+    # New advisories against code that hasn't changed: the released tree and image, in the public repository only, where
+    # the minutes are free; here the guard skips it, so the schedule costs nothing (a skipped job isn't billed).
+    if: github.event_name == 'schedule' && github.repository == 'counterfoillabs/receiptdb'
+    permissions: { contents: read, issues: write }  # its issue; the workflow's other jobs only read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - run: uv sync --frozen --only-group supply-chain
+      - id: audit
+        name: Known vulnerabilities in the lock (scripts/audit-deps.py, both sets)
+        run: python scripts/audit-deps.py
+      - id: lock
+        name: Known vulnerabilities in the lock (Trivy, the runtime set)
+        if: always()
+        run: scripts/scan-trivy.sh fs-runtime
+      - id: image
+        name: Known vulnerabilities in the released image
+        if: always()
+        env: { GH_TOKEN: "${{ github.token }}" }
+        # the release workflow tags the image with its version (no `latest`, EZ-1): the newest release's tag, without its v
+        run: |
+          # the newest release that is neither a draft nor a pre-release; a gh failure (auth, network) fails the step
+          # with gh's message (EZ-7), and only an empty answer, before the first release, is a notice (EZ-5)
+          tag=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')
+          [ -n "$tag" ] || { echo "::notice::no release yet: no image to scan"; exit 0; }
+          image="ghcr.io/counterfoillabs/receiptdb:${tag#v}"
+          docker pull -q "$image" && scripts/scan-trivy.sh image "$image"
+      - name: Open or update an issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OUTCOMES: "audit ${{ steps.audit.outcome }}, lock ${{ steps.lock.outcome }}, image ${{ steps.image.outcome }}"
+        run: |
+          title="Weekly security scan failed"
+          n=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          body="The scan of $(date -u +%F) failed ($OUTCOMES): $RUN. A failure is a finding with a fix (bump the lock or the base digest, or accept it in security/ with a reason and an expiry) or the scan itself failing (an advisory service, the image pull); the step's log says which."
+          if [ -n "$n" ]; then gh issue comment "$n" --body "$body"; else gh issue create --title "$title" --body "$body"; fi

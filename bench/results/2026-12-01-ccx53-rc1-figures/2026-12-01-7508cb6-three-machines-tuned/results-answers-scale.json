@@ -1,0 +1,96 @@
+{
+  "corpus": {
+    "answers": 1000000,
+    "passages": 10000,
+    "sources": 1000,
+    "inputs_per_answer": 2,
+    "records": 1011000,
+    "table_bytes": 2742550528,
+    "checkpoint": true,
+    "load_s": 106.9,
+    "how": "COPY of records and edges, then VACUUM ANALYZE"
+  },
+  "prepared": true,
+  "export": {
+    "seconds": 92.28,
+    "receipts": 1000000,
+    "bytes": 1386908009,
+    "per_second": 10837
+  },
+  "retract": {
+    "seconds": 2.81,
+    "sources": 10,
+    "answers_flagged": 19816,
+    "calls": [
+      {
+        "seconds": 0.34,
+        "records": 1999,
+        "answers": 1988
+      },
+      {
+        "seconds": 0.33,
+        "records": 2019,
+        "answers": 2008
+      },
+      {
+        "seconds": 0.3,
+        "records": 1998,
+        "answers": 1987
+      },
+      {
+        "seconds": 0.28,
+        "records": 2039,
+        "answers": 2028
+      },
+      {
+        "seconds": 0.25,
+        "records": 1897,
+        "answers": 1886
+      },
+      {
+        "seconds": 0.39,
+        "records": 2016,
+        "answers": 2005
+      },
+      {
+        "seconds": 0.24,
+        "records": 2036,
+        "answers": 2025
+      },
+      {
+        "seconds": 0.22,
+        "records": 1940,
+        "answers": 1929
+      },
+      {
+        "seconds": 0.23,
+        "records": 2028,
+        "answers": 2017
+      },
+      {
+        "seconds": 0.21,
+        "records": 1954,
+        "answers": 1943
+      }
+    ]
+  },
+  "followups": {
+    "seconds": 0.271,
+    "limit": 5000,
+    "returned": 5000
+  },
+  "environment": {
+    "free_gb": 576.0,
+    "reaped": [],
+    "postgres": "17.11 (Debian 17.11-1.pgdg12+2)",
+    "pgvector": "0.8.7",
+    "cpus": 32,
+    "platform": "Linux-5.15.0-204-generic-x86_64-with-glibc2.35",
+    "python": "3.12.16",
+    "jit": "off",
+    "max_parallel_workers_per_gather": "4",
+    "shared_buffers": "1048576",
+    "synchronous_commit": "on",
+    "work_mem": "32768"
+  }
+}

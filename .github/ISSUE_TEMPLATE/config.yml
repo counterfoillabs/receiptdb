@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Anything else, or confidential questions
+    url: mailto:hello@counterfoillabs.com
+    about: Email us. Please don't put confidential details in issues.

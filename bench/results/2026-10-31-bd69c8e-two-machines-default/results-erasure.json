@@ -1,0 +1,55 @@
+{
+  "corpus": {
+    "records": 505000,
+    "subject_records": 101000,
+    "load_s": 20.2
+  },
+  "writers": 4,
+  "searchers": 4,
+  "erase": {
+    "seconds": 11.29,
+    "records": 101000,
+    "records_left_about_the_subject": 0,
+    "vectors_left_of_erased_records": 0
+  },
+  "webhook": {
+    "delivered_after_commit_s": 0.14,
+    "count_in_event": 101000
+  },
+  "load": {
+    "before": {
+      "write": {
+        "per_second": 282.5,
+        "p95_ms": 21.9
+      },
+      "search": {
+        "per_second": 57.8,
+        "p95_ms": 85.6
+      }
+    },
+    "during": {
+      "write": {
+        "per_second": 192.8,
+        "p95_ms": 31.1
+      },
+      "search": {
+        "per_second": 40.2,
+        "p95_ms": 146.3
+      }
+    },
+    "after": {
+      "write": {
+        "per_second": 276.0,
+        "p95_ms": 21.4
+      },
+      "search": {
+        "per_second": 45.7,
+        "p95_ms": 105.0
+      }
+    },
+    "errors": 0,
+    "first_errors": []
+  },
+  "target_seconds": 600.0,
+  "met": true
+}

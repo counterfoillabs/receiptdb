@@ -1,0 +1,19 @@
+ReceiptDB {{ .Chart.AppVersion }} is running as {{ include "receiptdb.fullname" . }} ({{ .Values.replicaCount }} replicas).
+
+Check it:
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "receiptdb.fullname" . }} 8321:{{ .Values.service.port }}
+  curl -s http://127.0.0.1:8321/health
+
+The API reads RECEIPTDB_DSN and RECEIPTDB_API_KEY from the Secret "{{ .Values.existingSecret }}".
+/metrics answers 401 unless the scraper brings RECEIPTDB_METRICS_TOKEN (set it in the same Secret{{ if .Values.serviceMonitor.enabled }}; the ServiceMonitor sends it{{ end }}), or RECEIPTDB_METRICS_PUBLIC=1 opens it.
+{{- if .Values.indexJob.enabled }}
+The search index is built after each install and upgrade by the Job {{ include "receiptdb.fullname" . }}-index;
+/v1/status reports it ("ann_index"), and `receipt index build --all-tenants` builds it any time.
+{{- end }}
+{{- if .Values.retentionJob.enabled }}
+Deferred erasures (a released hold, a retention requirement's end) are completed daily by the CronJob
+{{ include "receiptdb.fullname" . }}-retention-complete ({{ .Values.retentionJob.schedule }}); `receipt retention --complete-only --all-tenants` does it any time.
+{{- else }}
+retentionJob is off: nothing completes deferred erasures until you run `receipt retention` on a schedule.
+{{- end }}
+Put TLS in front of it (ingress.tls, or your load balancer): the API serves plain HTTP.

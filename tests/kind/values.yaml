@@ -1,0 +1,15 @@
+# The chart's values on the kind cluster (scripts/kind-smoke.sh, M6-06): the image built from the checkout and loaded
+# into the node (never pulled), the two replicas kept (the migrate lock between them and the PDB are what a cluster
+# adds), and CPU requests cut to fit a 2-vCPU runner beside kind's control plane (about 0.95 of a CPU): two replicas,
+# a surge pod and the index Job at the chart's 250m would not schedule. The Secret is made by the script.
+image:
+  repository: receiptdb
+  pullPolicy: Never
+replicaCount: 2
+resources:
+  requests: {cpu: 100m, memory: 384Mi}
+  limits: {memory: 1Gi}
+indexJob:
+  resources: {requests: {cpu: 100m, memory: 256Mi}}
+retentionJob:
+  resources: {requests: {cpu: 100m, memory: 256Mi}}

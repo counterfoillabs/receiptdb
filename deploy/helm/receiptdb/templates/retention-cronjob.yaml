@@ -1,0 +1,35 @@
+{{- if .Values.retentionJob.enabled }}
+---
+# Completes the erasures a legal hold or a retention requirement deferred, once what kept them has ended, in this
+# schema and every tenant's (nothing else completes them; docs/ops/backup-restore.md, "Backups and erasure"). It
+# applies no age limit: `receipt retention --older-than-days` is a policy of yours, a job under `jobs:`.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "receiptdb.fullname" . }}-retention-complete
+  labels: {{- include "receiptdb.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.retentionJob.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels: {{- include "receiptdb.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: job
+          {{- with .Values.jobPodAnnotations }}
+          annotations: {{- toYaml . | nindent 12 }}
+          {{- end }}
+        spec:
+          restartPolicy: Never
+          {{- with include "receiptdb.podBase" . }}{{- . | nindent 10 }}{{- end }}
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: retention-complete
+              {{- include "receiptdb.containerBase" (dict "root" . "job" true) | nindent 14 }}
+              command: [receipt, retention, --complete-only, --all-tenants]
+              resources: {{- toYaml .Values.retentionJob.resources | nindent 16 }}
+{{- end }}

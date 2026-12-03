@@ -1,0 +1,88 @@
+# gitleaks configuration (roadmap M5-04 piece 3): the default rules, and the test fixtures that look like secrets and
+# aren't, matched by their value (never by a whole file, so a real secret added beside one is still found). Each
+# allowlist carries the same fields as the other ignore files, as `# key: value` comments that
+# tests/test_security_ignores.py reads: id, reason, accepted_by, date, expires (at most 90 days on).
+
+[extend]
+useDefault = true
+
+# id: azurite-dev-key
+# reason: The Azurite storage emulator's fixed development account key, published in Microsoft's documentation; it opens only a local emulator.
+# accepted_by: Counterfoil Labs (Joel Jacobson, 2026-11-27)
+# date: 2026-11-27
+# expires: 2027-02-25
+[[allowlists]]
+description = "azurite-dev-key"
+regexTarget = "secret"
+regexes = ['''^Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==$''']
+
+# id: standard-webhooks-example-secret
+# reason: The example secret published in the Standard Webhooks specification; the tests sign and verify deliveries with it, so the specification's own test vectors apply.
+# accepted_by: Counterfoil Labs (Joel Jacobson, 2026-11-27)
+# date: 2026-11-27
+# expires: 2027-02-25
+[[allowlists]]
+description = "standard-webhooks-example-secret"
+regexTarget = "secret"
+regexes = ['''^whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw$''']
+
+# id: fake-vault-ciphertext
+# reason: A placeholder Vault transit ciphertext (base64 of `vault:v1:abc`) in the configuration tests; it encrypts nothing.
+# accepted_by: Counterfoil Labs (Joel Jacobson, 2026-11-27)
+# date: 2026-11-27
+# expires: 2027-02-25
+[[allowlists]]
+description = "fake-vault-ciphertext"
+regexTarget = "secret"
+regexes = ['''^dmF1bHQ6djE6YWJj$''']
+
+# id: hunt-schema-name
+# reason: A test database schema's name that the generic API-key rule mistakes for a key.
+# accepted_by: Counterfoil Labs (Joel Jacobson, 2026-11-27)
+# date: 2026-11-27
+# expires: 2027-02-25
+[[allowlists]]
+description = "hunt-schema-name"
+regexTarget = "secret"
+regexes = ['''^receipt_hunt_gate2_keys$''']
+
+# id: support-bundle-fixture-subject-secret
+# reason: A marker string the support-bundle test plants as the subject secret to prove the bundle never contains it; it protects nothing.
+# accepted_by: Counterfoil Labs (Joel Jacobson, 2026-11-27)
+# date: 2026-11-27
+# expires: 2027-02-25
+[[allowlists]]
+description = "support-bundle-fixture-subject-secret"
+regexTarget = "secret"
+regexes = ['''^mk\-subject\-secret\-0c2f$''']
+
+# id: hunt-probe-key-rules-keyword
+# reason: Not a secret: in commit 059b8f43 (the RC1 hunt's probes) a keyword argument `RECEIPTDB_API_KEY_PREVIOUS_UNTIL=now` beside `RECEIPTDB_API_KEY_PREVIOUS=KEY` (KEY is "k" * 40) reads as a generic API key; the line was rewritten on the RC1 train (dad26c57), so only history carries it.
+# accepted_by: Counterfoil Labs (Fable, overnight 2026-11-30; accepted by Joel 2026-12-01)
+# date: 2026-11-30
+# expires: 2027-02-25
+[[allowlists]]
+description = "hunt-probe-key-rules-keyword"
+regexTarget = "secret"
+regexes = ['''^RECEIPTDB_API_KEY_PREVIOUS_UNTIL=now$''']
+
+# id: pooled-search-planted-settings-key
+# reason: Not a secret: tests/test_pooled_search.py reads a settings row by its key name `m634-planted` (a test's planted value); found when the 2026-11-30 merge train's 349 commits were scanned locally, since secrets.yml ran only on pull requests.
+# accepted_by: Counterfoil Labs (Fable, overnight 2026-11-30; accepted by Joel 2026-12-01)
+# date: 2026-12-01
+# expires: 2027-02-25
+[[allowlists]]
+description = "pooled-search-planted-settings-key"
+regexTarget = "secret"
+regexes = ['''^m634-planted$''']
+
+# id: zap-redaction-test-fakes
+# reason: Not secrets: tests/test_zap.py (from 2026-10-26, aaddd486) plants made-up tokens shaped like a SCIM token, an API key and a webhook secret in a fake ZAP report, to prove the report is redacted before it is kept; found scanning the whole history locally (2026-12-01), which a force push to main would now scan (FY-6).
+# accepted_by: Counterfoil Labs (Fable, overnight 2026-12-01; accepted by Joel 2026-12-01)
+# date: 2026-12-01
+# expires: 2027-02-25
+[[allowlists]]
+description = "zap-redaction-test-fakes"
+regexTarget = "secret"
+regexes = ['''^scim_cc98a7f7519a_m64QkJTQKgUa9O9$''', '''^rdb_0a1b2c3d4e5f_Zz9-x_y$''', '''^whsec_txZY7\+j98HD9Og8QGcRq$''']
+

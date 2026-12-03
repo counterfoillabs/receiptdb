@@ -1,0 +1,7 @@
+# Postgres for clients on another machine (bench/run-all.sh with DB_SSH): published on the private
+# network address only, never on a public interface.
+#   RECEIPTDB_BIND_IP=10.0.0.3 docker compose -f docker-compose.yml -f docker-compose.remote.yml up -d
+services:
+  postgres:
+    ports: !override
+      - "${RECEIPTDB_BIND_IP:?set RECEIPTDB_BIND_IP to the private address}:54329:5432"

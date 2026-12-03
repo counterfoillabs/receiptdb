@@ -1,0 +1,36 @@
+# The database the kind smoke brings, as an operator would (the chart ships none; M6-06): PostgreSQL 17 with pgvector,
+# the python legs' first image, on an emptyDir, in the `db` namespace, which doesn't enforce the `restricted` Pod
+# Security Standard (the chart's namespace does; this manifest isn't what is under test). The password is the
+# `postgres` Secret's, made by scripts/kind-smoke.sh.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres, namespace: db}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:pg17
+          env:
+            - {name: POSTGRES_USER, value: receipt}
+            - {name: POSTGRES_DB, value: receipt}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: postgres, key: password}}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+          ports: [{containerPort: 5432}]
+          readinessProbe:
+            exec: {command: [pg_isready, -U, receipt, -d, receipt]}
+            periodSeconds: 2
+          resources: {requests: {cpu: 100m, memory: 256Mi}}
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+      volumes: [{name: data, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: db}
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432, targetPort: 5432}]

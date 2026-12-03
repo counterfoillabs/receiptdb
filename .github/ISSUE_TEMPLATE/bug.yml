@@ -1,0 +1,38 @@
+name: Bug report
+description: Something did the wrong thing, crashed, or was slower than it should be
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing ReceiptDB. Please don't paste confidential data: describe it, or use a synthetic example.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `receipt --version` (or `curl -s http://127.0.0.1:8321/health`)
+      placeholder: receipt 0.1.0
+    validations: { required: true }
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where
+      options: [CLI, HTTP API, Python library, LangChain store, LlamaIndex store, MCP server, TypeScript client, Enterprise feature, Quick-start kit / Docker, Other]
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you ran
+      description: Commands or code, as small as you can make it
+      render: shell
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened instead
+    validations: { required: true }
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS and CPU (e.g. macOS on Apple Silicon), PostgreSQL version, data size, anything unusual

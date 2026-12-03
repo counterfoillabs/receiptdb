@@ -1,0 +1,89 @@
+pass: tuned
+commit: bd69c8ee036aaf0b7e357977611a68d52cfb5a5c
+changed since bench/deploy.sh: 0 files
+date: 2026-11-01T01:22:11Z
+topology: two machines; Postgres at 10.0.0.4, benchmarks and API on receiptdb-bench-app
+round trip to the database machine: rtt min/avg/max/mdev = 0.285/0.335/0.696/0.084 ms
+--- database machine
+CPU(s):                                  8
+Model name:                              AMD EPYC-Milan Processor
+               total        used        free      shared  buff/cache   available
+Mem:              30          10          16           0           2          19
+5.15.0-190-generic
+syscall (getpid, 200000 calls): 304 ns each
+loopback TCP round trip (1 byte, 5000 calls): p50 30.5 µs, p95 33.4 µs
+pipe round trip between two threads (1 byte, 20000 calls): p50 11.6 µs, p95 16.7 µs
+fsync of 4 KB (200 calls, a temporary file under bench/): p50 0.126 ms, p95 0.210 ms
+clock source: kvm-clock
+/proc/stat: since boot steal 0.00%, iowait 0.33%; during the probes steal 0.00%, iowait 1.44%
+mitigation gather_data_sampling: Not affected
+mitigation indirect_target_selection: Not affected
+mitigation itlb_multihit: Not affected
+mitigation l1tf: Not affected
+mitigation mds: Not affected
+mitigation meltdown: Not affected
+mitigation mmio_stale_data: Not affected
+mitigation reg_file_data_sampling: Not affected
+mitigation retbleed: Not affected
+mitigation spec_rstack_overflow: Mitigation: safe RET
+mitigation spec_store_bypass: Mitigation: Speculative Store Bypass disabled via prctl and seccomp
+mitigation spectre_v1: Mitigation: usercopy/swapgs barriers and __user pointer sanitization
+mitigation spectre_v2: Mitigation: Retpolines; IBPB: conditional; IBRS_FW; STIBP: conditional; RSB filling; PBRSB-eIBRS: Not affected; BHI: Not affected
+mitigation srbds: Not affected
+mitigation tsa: Vulnerable: Clear CPU buffers attempted, no microcode
+mitigation tsx_async_abort: Not affected
+mitigation vmscape: Not affected
+--- this machine
+CPU(s):                                  8
+Model name:                              AMD EPYC-Milan Processor
+Thread(s) per core:                      2
+               total        used        free      shared  buff/cache   available
+Mem:              30           0          26           0           3          29
+5.15.0-194-generic
+Ubuntu 22.04.5 LTS
+syscall (getpid, 200000 calls): 262 ns each
+loopback TCP round trip (1 byte, 5000 calls): p50 22.2 µs, p95 26.3 µs
+pipe round trip between two threads (1 byte, 20000 calls): p50 14.0 µs, p95 15.1 µs
+fsync of 4 KB (200 calls, a temporary file under bench/): p50 0.102 ms, p95 0.132 ms
+clock source: kvm-clock
+/proc/stat: since boot steal 0.00%, iowait 0.00%; during the probes steal 0.00%, iowait 0.26%
+mitigation gather_data_sampling: Not affected
+mitigation indirect_target_selection: Not affected
+mitigation itlb_multihit: Not affected
+mitigation l1tf: Not affected
+mitigation mds: Not affected
+mitigation meltdown: Not affected
+mitigation mmio_stale_data: Not affected
+mitigation reg_file_data_sampling: Not affected
+mitigation retbleed: Not affected
+mitigation spec_rstack_overflow: Mitigation: safe RET
+mitigation spec_store_bypass: Mitigation: Speculative Store Bypass disabled via prctl and seccomp
+mitigation spectre_v1: Mitigation: usercopy/swapgs barriers and __user pointer sanitization
+mitigation spectre_v2: Mitigation: Retpolines; IBPB: conditional; IBRS_FW; STIBP: conditional; RSB filling; PBRSB-eIBRS: Not affected; BHI: Not affected
+mitigation srbds: Not affected
+mitigation tsa: Vulnerable: Clear CPU buffers attempted, no microcode
+mitigation tsx_async_abort: Not affected
+mitigation vmscape: Not affected
+statement round trip (SELECT 1 through psycopg, autocommit, 1000 calls after 50): p50 0.158 ms, p95 0.203 ms
+write round trip (one-row INSERT, autocommit, 300 calls after 10): p50 0.328 ms, p95 0.449 ms
+venv: python 3.12.16; psycopg 3.3.6; psycopg-binary 3.3.6; psycopg-c not installed; numpy 2.5.4; psycopg's implementation binary, libpq 18.6
+PostgreSQL 17.11 (Debian 17.11-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+pgvector 0.8.7
+checkpoint_timeout = 900 s
+effective_cache_size = 3145728 8kB
+effective_io_concurrency = 200
+fsync = on
+huge_pages = try
+jit = off
+maintenance_work_mem = 2097152 kB
+max_parallel_maintenance_workers = 4
+max_parallel_workers_per_gather = 4
+max_wal_size = 8192 MB
+random_page_cost = 1.1
+shared_buffers = 1048576 8kB
+shared_preload_libraries = pg_stat_statements
+synchronous_commit = on
+wal_buffers = 8192 8kB
+wal_compression = lz4
+work_mem = 32768 kB
+database machine: vm.nr_hugepages=4400 vm.dirty_bytes=1073741824

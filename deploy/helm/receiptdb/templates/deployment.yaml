@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "receiptdb.fullname" . }}
+  labels: {{- include "receiptdb.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "receiptdb.apiSelectorLabels" . | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  template:
+    metadata:
+      labels:
+        {{- include "receiptdb.labels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: 60  # let a running cascade finish
+      {{- with include "receiptdb.podBase" . }}{{- . | nindent 6 }}{{- end }}
+      {{- if .Values.migrate.initContainer }}
+      # The schema upgrade, before the API starts (docs/ops/upgrading.md): no probe applies to an init container, so a long
+      # migration isn't killed, and each migration commits on its own, so a pod lost meanwhile loses only the one
+      # running. Replicas starting together take turns on a lock; behind the first, each finds the schema current.
+      initContainers:
+        - name: migrate
+          {{- include "receiptdb.containerBase" (dict "root" . "job" false) | nindent 10 }}
+          command: [receipt, migrate]
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+      {{- end }}
+      {{- /* The source tokens only while a connector is rechecked at the source: a `connectors:` entry with
+           `recheck`, or recheckInApi for one run under `jobs:`. */}}
+      {{- $recheck := .Values.recheckInApi }}
+      {{- range .Values.connectors }}{{ if .recheck }}{{ $recheck = true }}{{ end }}{{ end }}
+      containers:
+        - name: api
+          {{- include "receiptdb.containerBase" (dict "root" . "job" false "sources" $recheck) | nindent 10 }}
+          ports:
+            - name: http
+              containerPort: 8321
+          # Probe semantics (docs/ops/monitoring.md, "Health"): /health is liveness (the process is up; it never
+          # touches the database, so an outage doesn't restart pods); /ready is readiness (the database answers
+          # within 2 s, takes writes (not a standby) and its schema is this release's version, else 503 and no traffic); the startup probe
+          # gives the API's start up to 120 x 5 s (the migrate init container has upgraded the schema by then; with it
+          # off, the start upgrades it and a migration longer than that is killed, keeping the ones before it).
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            failureThreshold: 120
+          readinessProbe:  # the database answers and takes writes; while it doesn't, this replica gets no traffic
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 5
+            # /ready waits up to 2 s for a pooled connection and retries once on a stale one (receiptdb/server.py), so
+            # it can answer in about 4 s: the kubelet's default 1 s would fail it while the database is merely slow and
+            # take every replica out together. 5 s lets /ready give its own answer, 200 or 503.
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 15
+            timeoutSeconds: 5
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        {{- if .Values.affinity }}
+        {{- toYaml .Values.affinity | nindent 8 }}
+        {{- else }}
+        podAntiAffinity:  # spread replicas across nodes when possible
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {{- include "receiptdb.apiSelectorLabels" . | nindent 20 }}
+        {{- end }}

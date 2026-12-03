@@ -1,0 +1,132 @@
+{{- if .Values.pii.analyzer.enabled }}
+{{- if .Values.pii.analyzer.ukNino }}
+{{- /* The file is one Presidio release's registry (its header names it): another tag's analyzer would get a registry
+that isn't its default, so the render refuses rather than mount it. */}}
+{{- $for := .Files.Get "files/presidio-recognizers.yaml" | regexFind "^# Presidio [0-9.]+" | trimPrefix "# Presidio " }}
+{{- if ne (toString .Values.pii.analyzer.image.tag) $for }}
+{{- fail (printf "pii.analyzer.ukNino: files/presidio-recognizers.yaml is Presidio %s's registry, not %s's: set pii.analyzer.image.tag to %q, or regenerate the file from that tag's presidio_analyzer/conf/default_recognizers.yaml with UkNinoRecognizer's enabled: true (and its header's version)" $for (toString .Values.pii.analyzer.image.tag) $for) }}
+{{- end }}
+---
+# The analyzer's recogniser registry with UkNinoRecognizer enabled (pii.analyzer.ukNino): Presidio's default for the
+# pinned tag otherwise (files/presidio-recognizers.yaml). Presidio ships UK_NINO's recogniser off.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "receiptdb.fullname" . }}-presidio-recognizers
+  labels: {{- include "receiptdb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: presidio
+data:
+  recognizers.yaml: |
+    {{- .Files.Get "files/presidio-recognizers.yaml" | nindent 4 }}
+{{- end }}
+---
+# Presidio's analyzer, for RECEIPTDB_SCAN=pii (docs/guides/content-safety.md, "Personal-data detection"): the API, the jobs and
+# the connectors are given RECEIPTDB_PII_URL pointing here. The image is the Data Privacy Stack organisation's at a
+# pinned tag and digest; the mcr.microsoft.com/presidio-* images are no longer updated.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "receiptdb.fullname" . }}-presidio
+  labels: {{- include "receiptdb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: presidio
+spec:
+  replicas: {{ .Values.pii.analyzer.replicas }}
+  # A rollout starts the new pod and waits for it to be ready before the old one stops, so even one replica leaves no
+  # gap: the writes a gap would hold (RECEIPTDB_PII_ON_ERROR=quarantine) are why.
+  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector:
+    matchLabels: {{- include "receiptdb.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: presidio
+  template:
+    metadata:
+      labels: {{- include "receiptdb.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: presidio
+      {{- if .Values.pii.analyzer.ukNino }}
+      annotations:
+        receiptdb.io/presidio-recognizers: {{ .Files.Get "files/presidio-recognizers.yaml" | sha256sum }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false  # the analyzer never calls the Kubernetes API (GB-19)
+      containers:
+        - name: analyzer
+          {{- with .Values.pii.analyzer.image.digest }}
+          {{- if not (regexMatch "^sha256:[0-9a-f]{64}$" .) }}{{ fail "pii.analyzer.image.digest must be sha256: and 64 hex digits" }}{{ end }}
+          image: "{{ $.Values.pii.analyzer.image.repository }}:{{ $.Values.pii.analyzer.image.tag }}@{{ . }}"
+          {{- else }}
+          image: "{{ .Values.pii.analyzer.image.repository }}:{{ .Values.pii.analyzer.image.tag }}"
+          {{- end }}
+          ports: [{name: http, containerPort: 3000}]
+          {{- if .Values.pii.analyzer.ukNino }}
+          # The image reads its registry from this file at start (its app.py; the default is the package's own)
+          env: [{name: RECOGNIZER_REGISTRY_CONF_FILE, value: /etc/presidio/recognizers.yaml}]
+          {{- end }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}  # gunicorn's worker heartbeat files
+            - {name: home, mountPath: /home/presidio}  # gunicorn's control socket (the image's home has only dotfiles)
+            {{- if .Values.pii.analyzer.ukNino }}
+            - {name: recognizers, mountPath: /etc/presidio, readOnly: true}
+            {{- end }}
+          readinessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 10}
+          startupProbe: {httpGet: {path: /health, port: http}, periodSeconds: 5, failureThreshold: 60}
+          resources: {{- toYaml .Values.pii.analyzer.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001  # the image's user
+            readOnlyRootFilesystem: {{ .Values.readOnlyRootFilesystem }}
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: home, emptyDir: {}}
+        {{- if .Values.pii.analyzer.ukNino }}
+        - name: recognizers
+          configMap: {name: {{ include "receiptdb.fullname" . }}-presidio-recognizers}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "receiptdb.fullname" . }}-presidio
+  labels: {{- include "receiptdb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: presidio
+spec:
+  selector: {{- include "receiptdb.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: presidio
+  ports: [{name: http, port: 3000, targetPort: http}]
+{{- end }}
+{{- if .Values.pii.scanJob.enabled }}
+---
+# `receipt pii scan --all-tenants` after an install or upgrade: analyses the stored sources the detector hasn't, in the
+# default schema and every Enterprise tenant's (RECEIPTDB_SCAN must name pii). Each source it raises on is relabelled and the approvals of answers built on it lapse, so it is off by
+# default: turn it on for the upgrade that turns the detector on, then off again. Resumable: a rerun skips what it did.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "receiptdb.fullname" . }}-pii-scan
+  labels: {{- include "receiptdb.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "6"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels: {{- include "receiptdb.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: job
+      {{- with .Values.jobPodAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      restartPolicy: Never
+      {{- with include "receiptdb.podBase" . }}{{- . | nindent 6 }}{{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: pii-scan
+          {{- include "receiptdb.containerBase" (dict "root" . "job" true) | nindent 10 }}
+          command: [receipt, pii, scan, --all-tenants{{ range .Values.pii.scanJob.args }}, {{ . | quote }}{{ end }}]
+          resources: {{- toYaml .Values.pii.scanJob.resources | nindent 12 }}
+{{- end }}

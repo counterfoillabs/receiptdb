@@ -1,0 +1,68 @@
+# The failover pair (M5-46 piece 8a, backlog M5-10): a primary and a streaming standby made by pg_basebackup, the
+# suite's image (docker-compose.yml's `postgres`). `bench/faults/pair.py` drives it (`docker compose -p nsha -f
+# bench/faults/pair.compose.yml ...`), sets synchronous or asynchronous replication on the running primary, and kills,
+# black-holes and promotes; the VIP is a `CutProxy` in the harness's process, repointed from one to the other.
+# No named volumes: each node's data is the image's anonymous volume, which `down -v` removes. Host ports on
+# 127.0.0.1 only, HA_PRIMARY_PORT and HA_STANDBY_PORT
+# (56300 and 56301 by default; pair.py sets both from its port base).
+name: nsha
+
+x-pg: &pg
+  image: ${HA_IMAGE:-pgvector/pgvector:pg17@sha256:7d0a41464797aeb9862dfdc0bbf1526b82cfd324cdd8036df19e3545f4a9ccb8}
+  environment:
+    POSTGRES_USER: receipt
+    POSTGRES_PASSWORD: receipt
+    POSTGRES_DB: receipt
+    PGPASSWORD: receipt  # the standby's pg_basebackup and walreceiver (-R writes it into primary_conninfo)
+  stop_grace_period: 2s
+
+services:
+  primary:
+    <<: *pg
+    # At initdb, a pg_hba.conf line for replication connections (the image's `host all all all` doesn't cover them),
+    # written as an init script here rather than bind-mounted (Docker Desktop's file sharing refuses to run a mounted
+    # one). cluster_name names each node in a query's answer (`SHOW cluster_name`): which one a VIP connection reached.
+    entrypoint:
+      - bash
+      - -ec
+      - |
+        echo 'echo "host replication all all scram-sha-256" >> "$$PGDATA/pg_hba.conf"' \
+          > /docker-entrypoint-initdb.d/10-replication.sh
+        exec docker-entrypoint.sh postgres -c cluster_name=primary -c wal_keep_size=256MB -c max_connections=100
+    ports: ["127.0.0.1:${HA_PRIMARY_PORT:-56300}:5432"]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U receipt -d receipt -q"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+
+  standby:
+    <<: *pg
+    depends_on:
+      primary: {condition: service_healthy}
+    # Cloned once (an empty PGDATA), then the image's entrypoint, which skips initdb on a cluster that has
+    # PG_VERSION and starts it as a hot standby (-R wrote standby.signal and primary_conninfo).
+    entrypoint:
+      - bash
+      - -ec
+      - |
+        until pg_isready -h primary -U receipt -d receipt -q; do sleep 0.3; done
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+          gosu postgres pg_basebackup -h primary -U receipt -D "$$PGDATA" -R -X stream -c fast
+        fi
+        exec docker-entrypoint.sh postgres -c cluster_name=standby -c max_connections=100
+    ports: ["127.0.0.1:${HA_STANDBY_PORT:-56301}:5432"]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U receipt -d receipt -q"]
+      interval: 1s
+      timeout: 2s
+      retries: 90
+
+# A subnet of its own, named, so `docker network connect --ip` can put an isolated node back at its old address:
+# Docker Desktop's published ports keep forwarding to the address a container started with, so a node reconnected at
+# another (the killed primary's freed one, say) is unreachable from the host. HA_SUBNET moves it if it clashes.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${HA_SUBNET:-10.231.63.0/24}

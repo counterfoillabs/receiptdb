@@ -1,0 +1,30 @@
+{
+  "env": {
+    "label": "github-ubuntu-latest",
+    "commit": "2044c83",
+    "date": "2026-10-05",
+    "python": "3.12.14",
+    "machine": "x86_64 Linux",
+    "postgres": "17.11 (Debian 17.11-1.pgdg12+2)",
+    "pgvector": "0.8.7",
+    "chunks": 20000,
+    "queries": 200,
+    "seconds": 10.0,
+    "clients": 16,
+    "index": {
+      "m": 16,
+      "ef_construction": 64
+    },
+    "basis": "the worst of the seven nightly runs of 2026-10-02 to 2026-10-05 on GitHub's hosted runners (minimum throughput, maximum latency): a floor, so the 20% tolerance fires on a regression larger than the runners' own noise (about 35% to 50% on the API figures)"
+  },
+  "metrics": {
+    "ingest_chunks_per_s": 2667.1,
+    "search_p50_ms": 4.17,
+    "search_p95_ms": 6.18,
+    "recall@10": 0.998,
+    "recall_ci95": 0.002,
+    "api_searches_per_s": 153.4,
+    "api_search_p50_ms": 99.65,
+    "api_errors": 0
+  }
+}

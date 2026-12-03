@@ -1,0 +1,59 @@
+{
+  "rows": 200000,
+  "readers": 20,
+  "changes": 2000,
+  "new": 640,
+  "embed_model": "hash",
+  "pooler": "session",
+  "label": "bd69c8ee036aaf0b7e357977611a68d52cfb5a5c",
+  "results": [
+    {
+      "mode": "incremental",
+      "pass_mode": "incremental",
+      "outcome": "ok",
+      "unchanged": 0,
+      "added": 0,
+      "permissions_changed": 0,
+      "seconds": 0.05,
+      "rss_before_mb": 65.5,
+      "rss_peak_mb": 65.5,
+      "rss_added_mb": 0.0
+    },
+    {
+      "mode": "sharing",
+      "pass_mode": "incremental",
+      "outcome": "ok",
+      "unchanged": 2000,
+      "added": 0,
+      "permissions_changed": 0,
+      "seconds": 0.76,
+      "rss_before_mb": 65.5,
+      "rss_peak_mb": 65.5,
+      "rss_added_mb": 0.0
+    },
+    {
+      "mode": "full",
+      "pass_mode": "full",
+      "outcome": "ok",
+      "unchanged": 200000,
+      "added": 0,
+      "permissions_changed": 0,
+      "seconds": 6.07,
+      "rss_before_mb": 65.5,
+      "rss_peak_mb": 68.4,
+      "rss_added_mb": 2.9
+    },
+    {
+      "mode": "new",
+      "pass_mode": "full",
+      "outcome": "ok",
+      "unchanged": 200000,
+      "added": 640,
+      "permissions_changed": 0,
+      "seconds": 7.52,
+      "rss_before_mb": 65.5,
+      "rss_peak_mb": 78.1,
+      "rss_added_mb": 12.6
+    }
+  ]
+}

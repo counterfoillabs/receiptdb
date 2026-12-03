@@ -1,0 +1,19 @@
+{
+  "release": "0.3.1",
+  "chunks": 1000000,
+  "records": 2050001,
+  "load_s": 155.5,
+  "schema_version": {
+    "before": 1,
+    "after": 12
+  },
+  "migrations_s": 14.12,
+  "hash_conversion_s": 2.22,
+  "hash_conversion_rows": {
+    "records": 1,
+    "events": 2
+  },
+  "restart_s": 0.002,
+  "postgres": "17.11 (Debian 17.11-1.pgdg12+2)",
+  "pgvector": "0.8.7"
+}

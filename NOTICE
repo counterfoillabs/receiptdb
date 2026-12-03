@@ -1,0 +1,16 @@
+ReceiptDB
+Copyright 2026 Counterfoil Labs
+
+ReceiptDB is licensed under the Functional Source License, Version 1.1, ALv2 Future License
+(FSL-1.1-ALv2); see LICENSE. Each version converts to the Apache License, Version 2.0 on the
+second anniversary of the date it was made available.
+
+ReceiptDB Enterprise is a separate product under a commercial licence and isn't part of this
+distribution.
+
+Third-party files distributed with it:
+
+- examples/demo/web/fonts/Geist-Variable.woff2 and GeistMono-Variable.woff2: Geist and Geist Mono
+  (version 1.801, from the vercel/geist-font release v1.8.1, unchanged), Copyright 2024 The Geist
+  Project Authors, under the SIL Open Font License, Version 1.1; the licence is beside them in
+  examples/demo/web/fonts/OFL.txt.

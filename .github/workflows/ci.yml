@@ -1,0 +1,653 @@
+name: CI
+
+# Skipped when every changed file is the README: the legs don't run for it, and the next run with legs reads it.
+# docs/ and CHANGELOG.md stay in: test_reference, test_config and test_version check them against the code; a push of
+# only those runs the `reference` job instead of the legs (M5-28).
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["README.md"]
+  pull_request:
+    paths-ignore: ["README.md"]
+  # Nightly, so a moved upstream image (pgvector, Weaviate, Marquez, Vault) or a new dependency release shows up the
+  # day it lands, not on the next push (added 2026-10-05, the 0.6 release criteria).
+  schedule:
+    - cron: "23 4 * * *"  # nightly (decision 82)
+  workflow_dispatch:
+
+# A new push supersedes older runs of the same job on the branch (saves Actions minutes). The concurrency is per job, not
+# per workflow, so a push that skips the jobs (below) doesn't cancel the run that is testing the branch's code.
+
+jobs:
+  changes:
+    # `paths-ignore` above compares a pull request's whole diff, so a push of only the README to a branch
+    # with code in it would rerun everything. This looks at the pushed commits alone: `code` is false only when a
+    # pull request's new push touches nothing but the ignored paths, and only while the push before it has a CI run that
+    # passed or is still going: a cancelled or failed one tested nothing, so its code is tested now (G-40, #99's merge with
+    # `main` showed green with every test skipped, 2026-10-31). Anything unclear (a first push, a force push) is true.
+    # `docs_only` (M5-28) is true when the pushed commits (a pull request's synchronize, a push to `main`; a new pull
+    # request's whole diff) touch only docs/, CHANGELOG.md and the ignored paths: the legs skip and `reference` runs
+    # instead, under G-40's same prior-run rule (a push after a run that tested nothing is tested in full).
+    # `tested` is set on a push to `main` when a merge it brought has a branch commit whose code tree equals this push's
+    # (the ignored paths aside) and whose CI run completed with every python leg green: the log names that commit and run,
+    # and the tests skip. `legs` is 2 (the two PostgreSQL 17 legs) for a pull request unless its diff touches the
+    # migrations or it carries the `full-matrix` label; every other event runs 4. A label added after the push doesn't
+    # re-run CI: add it before the push, or run the workflow by hand on the branch (four legs).
+    # `only` and `deps` read the pull request's whole diff (a Dependabot pull request changes one ecosystem's files):
+    # `only` is `docker` when every changed file is a Dockerfile and `npm` when every one is the TypeScript client's
+    # manifest or lock, so the jobs that read neither skip; `deps` is false when no pyproject.toml, uv.lock or Dockerfile
+    # changed (M5-04's image scan reads it). Not a pull request, or a diff that can't be read: `only` empty, `deps` true.
+    # `deploy` (M6-06) reads the whole diff too: true when it touches what a cluster install runs (the chart, a
+    # Dockerfile, the migrations, the probes' server.py, the settings' config.py, the commands' cli.py, tests/kind/, the
+    # kind job's scripts or this file), so `kind` runs; not a pull request, or a diff that can't be read: true.
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, actions: read }  # actions: the earlier runs (G-40, M5-28)
+    outputs:
+      code: ${{ steps.c.outputs.code }}
+      only: ${{ steps.c.outputs.only }}
+      deps: ${{ steps.c.outputs.deps }}
+      docs_only: ${{ steps.c.outputs.docs_only }}
+      tested: ${{ steps.c.outputs.tested }}
+      legs: ${{ steps.c.outputs.legs }}
+      deploy: ${{ steps.c.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }
+      - id: c
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ign='^README\.md$'  # the legs skip a push of these alone; the header says what reads them
+          docs='^(docs/|CHANGELOG\.md$)'  # test_reference, test_version and test_config read these
+          mig='^(receiptdb/migrations/|receiptdb/migrate\.py$)'  # the escape hatch to four legs
+          code=true; docs_only=false; tested=""; legs=4; pushed=false
+          if { [ "$EVENT" = push ] || { [ "$EVENT" = pull_request ] && [ "$ACTION" = synchronize ]; }; } && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then pushed=true; fi
+          if [ "$EVENT" = pull_request ] && [ "$pushed" = true ]; then
+            if [ -z "$(git diff --name-only "$BEFORE" "$SHA" | grep -vE "$ign")" ]; then code=false; fi  # not `grep -q` in a pipe: pipefail reads its early exit as a failure
+          fi
+          if [ "$code" = true ]; then  # docs_only: the pushed commits alone, or a new pull request's whole diff
+            dfiles=""
+            if [ "$pushed" = true ]; then dfiles=$(git diff --name-only "$BEFORE" "$SHA")
+            elif [ "$EVENT" = pull_request ]; then dfiles=$(git diff --name-only "$BASE...$SHA" 2>/dev/null || true); fi
+            if [ -n "$dfiles" ] && ! grep -qvE "$ign|$docs" <<<"$dfiles" && grep -qE "$docs" <<<"$dfiles"; then docs_only=true; fi
+          fi
+          if [ "$pushed" = true ] && { [ "$code" = false ] || [ "$docs_only" = true ]; }; then  # G-40: the earlier push's run must have passed, or still be running (for a push of a tested merge that run is all-skipped `success`: right, `tested` vouches for it)
+            prior=$(gh run list --repo "$GITHUB_REPOSITORY" --commit "$BEFORE" --workflow ci.yml --limit 1 \
+                      --json status,conclusion -q '.[0] | "\(.status) \(.conclusion)"' 2>/dev/null || true)  # a failed gh reads as no passing run
+            case "$prior" in "completed success"|"in_progress "*|"queued "*|"waiting "*|"pending "*|"requested "*) ;;
+              *) code=true; docs_only=false; echo "the push before ($BEFORE) has no passing CI run ($prior): testing this one" ;; esac
+          fi
+          # `tested` skips `kind` too: a merge whose tree is a branch commit's with a green run skips it even when that run
+          # skipped `kind` (its diff touched nothing `dep` names), so such a tree is first on a cluster in the nightly run.
+          if [ "$EVENT" = push ] && [ "$pushed" = true ] && [ "$docs_only" = false ]; then  # M5-28: a merge whose code a green branch run tested
+            for m in $(git rev-list --merges "$BEFORE..$SHA"); do
+              for q in $(git rev-list -n 30 "$m^2" --not "$m^1"); do  # the branch's commits, newest first
+                [ -z "$(git diff --name-only "$q" "$SHA" | grep -vE "$ign")" ] || continue  # a different code tree
+                for id in $(gh run list --repo "$GITHUB_REPOSITORY" --commit "$q" --workflow ci.yml --json databaseId -q '.[].databaseId' 2>/dev/null); do
+                  green=$(gh run view "$id" --repo "$GITHUB_REPOSITORY" --json status,jobs -q 'if .status == "completed" and ([.jobs[] | select(.name | startswith("python (")) | .conclusion] | length > 0 and all(. == "success")) and ([.jobs[].conclusion] | all(. == "success" or . == "skipped")) then "green" else "" end' 2>/dev/null || true)
+                  if [ "$green" = green ]; then
+                    tested=$q; echo "tested: this push's code tree is the tree of $q (merge $m's branch), whose CI run $id had every leg green: the tests are skipped"
+                    break 3
+                  fi
+                done
+              done
+            done
+          fi
+          dep="$mig|^(deploy/helm/|receiptdb/server\.py$|receiptdb/config\.py$|receiptdb/cli\.py$|\.github/workflows/ci\.yml$|tests/kind/|scripts/(kind-smoke|kind-tools|smoke-api)\.sh$)|(^|/)Dockerfile$"  # what the kind job installs
+          only=""; deps=true; deploy=true
+          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only "$BASE...$SHA" 2>/dev/null) && [ -n "$files" ]; then
+            grep -qE "$dep" <<<"$files" || deploy=false
+            if ! grep -qvE '(^|/)Dockerfile$' <<<"$files"; then only=docker
+            elif ! grep -qvE '^clients/typescript/package(-lock)?\.json$' <<<"$files"; then only=npm; fi
+            grep -qE '(^|/)(pyproject\.toml|Dockerfile)$|^uv\.lock$' <<<"$files" || deps=false
+            legs=2
+            if grep -qE "$mig" <<<"$files"; then legs=4; fi
+          fi
+          if [ "$EVENT" = pull_request ] && grep -qE '(^|,)full-matrix(,|$)' <<<"$LABELS"; then legs=4; fi
+          { echo "code=$code"; echo "only=$only"; echo "deps=$deps"; echo "docs_only=$docs_only"; echo "tested=$tested"; echo "legs=$legs"; echo "deploy=$deploy"; } >> "$GITHUB_OUTPUT"
+
+  semantic-kernel:
+    # Semantic Kernel pins mcp<2 and the server's MCP needs mcp>=2.2, so its adapter (M4-19) is tested in an
+    # environment of its own, not in the python job's.
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested == '' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.only == ''
+    concurrency: { group: "ci-${{ github.event_name }}-${{ github.ref }}-semantic-kernel", cancel-in-progress: true }
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env: { POSTGRES_USER: receipt, POSTGRES_PASSWORD: receipt, POSTGRES_DB: receipt }
+        ports: ["54329:5432"]
+        options: --health-cmd "pg_isready -U receipt -d receipt" --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - name: Install  # from uv.lock: the Semantic Kernel fork of the lock (mcp below 2)
+        run: uv sync --frozen --extra dev --extra semantic-kernel
+      - name: Test the Semantic Kernel adapter
+        env:
+          RECEIPTDB_DSN: postgresql://receipt:receipt@localhost:54329/receipt
+          RECEIPTDB_TEST_STRICT_SKIPS: "1"  # a skip here fails the job unless tests/skips.py allows it (M5-12)
+        run: python -m pytest -q tests/test_semantic_kernel.py
+      - name: The hunt's Semantic Kernel probes (BY-3, BY-8; seconds)
+        # the python job's environment can't import semantic_kernel (tests/skips.py allows their skip there only)
+        env:
+          RECEIPTDB_DSN: postgresql://receipt:receipt@localhost:54329/receipt
+          RECEIPTDB_TEST_STRICT_SKIPS: "1"
+          RECEIPTDB_HUNT: "1"
+        run: >-
+          python -m pytest -q
+          tests/hunt/test_gate4_access.py::test_a_semantic_kernel_store_lists_collections_its_policy_cannot_read
+          tests/hunt/test_gate4_adapters.py::test_two_upserts_of_one_semantic_kernel_key_leave_two_active_versions
+          tests/hunt/test_gate4_adapters.py::test_a_collection_deleted_while_a_key_is_upserted
+
+  python:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested == '' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.only == ''
+    concurrency: { group: "ci-${{ github.event_name }}-${{ github.ref }}-python-${{ matrix.leg.image }}-${{ matrix.leg.pooler }}-${{ matrix.shard }}", cancel-in-progress: true }
+    runs-on: ubuntu-24.04
+    # a leg was 9 minutes and grew to 33-44 (35 on #106's first run), then to 53-59 against a timeout of 60 (2026-11-03,
+    # 46 of them in the tests): each leg ran as three shards (`shard`), some 25 minutes each (two would be 33), and as six from 2026-11-30
+    # (decision 117: Ubicloud's 4-CPU runners, speed at about the same minutes); a hung one is billed
+    # to the 6-hour default otherwise
+    timeout-minutes: 45
+    name: python (${{ matrix.leg.image }}, ${{ matrix.leg.pooler }} pooling, shard ${{ matrix.shard }}/6)
+    strategy:
+      fail-fast: false
+      matrix:
+        # Four legs (ADR-0004, roadmap M1-07 and M1-01): the newest pgvector on PostgreSQL 17 in both pooler
+        # modes (the pooler tests go through PgBouncer in each), and pgvector 0.8.2, the managed services'
+        # floor, on PostgreSQL 16 and 17. `pgN` tags carry the latest pgvector release. A pull request runs the first
+        # two unless its diff touches the migrations or it carries `full-matrix`; `main`'s code, the nightly run and
+        # release candidates run all four (`legs`, M5-28, ADR-0004). Each leg runs as six shards, its test files split
+        # between them by their measured seconds (tests/shard.py, tests/shard_durations.json); the coverage job checks
+        # that a leg's shards ran every test once (scripts/check-shards.py).
+        # `levers`: the search switches (RECEIPTDB_SEARCH_FEWER_MESSAGES, RECEIPTDB_SEARCH_GENERIC_PLAN), on by default
+        # since 2026-11-05. Empty runs a leg on the defaults, as an install that sets neither (empty is unset); the
+        # PostgreSQL 16 floor leg runs with both `off`, the advice for a pooler or proxy that mishandles pipelined
+        # statements (docs/ops/postgres.md), so the off path keeps a full suite: weekly, on `main`'s code, with
+        # `full-matrix` and on a pull request that touches the migrations. Each switch's own tests set it on and off
+        # themselves in every leg, whatever the leg says.
+        leg: ${{ fromJSON(needs.changes.outputs.legs == '4' && '[{"image":"pgvector/pgvector:pg17","pooler":"session","levers":""},{"image":"pgvector/pgvector:pg17","pooler":"transaction","levers":""},{"image":"pgvector/pgvector:0.8.2-pg16","pooler":"session","levers":"off"},{"image":"pgvector/pgvector:0.8.2-pg17","pooler":"session","levers":""}]' || '[{"image":"pgvector/pgvector:pg17","pooler":"session","levers":""},{"image":"pgvector/pgvector:pg17","pooler":"transaction","levers":""}]') }}
+        shard: [1, 2, 3, 4, 5, 6]
+    env:
+      RECEIPTDB_POOLER: ${{ matrix.leg.pooler }}
+      RECEIPTDB_SEARCH_FEWER_MESSAGES: ${{ matrix.leg.levers }}  # the search switches (`levers`, above; empty: the defaults)
+      RECEIPTDB_SEARCH_GENERIC_PLAN: ${{ matrix.leg.levers }}
+      # Every skip on every step is refused unless tests/skips.py allows its reason and condition (M5-12): a skipped
+      # database or service test fails the leg instead of passing green; the summary prints the census.
+      RECEIPTDB_TEST_STRICT_SKIPS: "1"
+      RECEIPTDB_DIRECT_DSN: postgresql://receipt:receipt@localhost:54329/receipt
+      RECEIPTDB_TEST_PGBOUNCER_TRANSACTION_DSN: postgresql://receipt:receipt@localhost:24330/receipt
+      RECEIPTDB_TEST_PGBOUNCER_SESSION_DSN: postgresql://receipt:receipt@localhost:24331/receipt
+      # The Vault tests (ADR-0029): Vault's database engine reaches Postgres on the services' network, not localhost.
+      RECEIPTDB_TEST_VAULT_ADDR: http://localhost:24382
+      RECEIPTDB_TEST_VAULT_SEALED_ADDR: http://localhost:24383
+      RECEIPTDB_TEST_VAULT_PG_URL: "postgresql://{{username}}:{{password}}@postgres:5432/receipt?sslmode=disable"
+      # The SIEM export's contract tests (M3-22): one OpenTelemetry Collector, started below, as the Splunk-compatible,
+      # the OTLP and the syslog collector; it writes what it accepts to RECEIPTDB_TEST_COLLECTOR_DIR.
+      RECEIPTDB_TEST_COLLECTOR_DIR: /tmp/collector
+      RECEIPTDB_TEST_HEC_URL: http://localhost:24388
+      RECEIPTDB_TEST_OTLP_URL: http://localhost:24318
+      RECEIPTDB_TEST_SYSLOG_URL: tcp://localhost:24514
+      # The answer-span contract tests (M3-07): a live Phoenix with authentication on (its admin secret as the API key).
+      # Langfuse runs in the stand-in only: its self-hosted stack is six containers (docs/ops/integrations.md says how it was
+      # run live).
+      RECEIPTDB_TEST_PHOENIX_URL: http://localhost:24606
+      # The OpenLineage export's contract tests (M3-08): a live Marquez, started below on its own Postgres. DataHub runs
+      # in the schema validation only: its quickstart is five containers and about 4 GB (docs/ops/integrations.md says how it
+      # was run live).
+      # (24500, below the runner's ephemeral range from 32768: Marquez binds late, and 54500 was taken by an outgoing connection.)
+      RECEIPTDB_TEST_MARQUEZ_URL: http://localhost:24500
+      # The authorization-engine tests (M3-10, ADR-0025): SpiceDB and OpenFGA, in memory, started below.
+      RECEIPTDB_TEST_SPICEDB_URL: http://localhost:24443
+      RECEIPTDB_TEST_OPENFGA_URL: http://localhost:24480
+      # The importers' round trips (M3-16): Qdrant, Weaviate and Pinecone Local, service containers below.
+      RECEIPTDB_TEST_QDRANT_URL: http://localhost:24633
+      RECEIPTDB_TEST_WEAVIATE_URL: http://localhost:24680
+      RECEIPTDB_TEST_PINECONE_URL: http://localhost:24640
+      # And Elasticsearch, OpenSearch and Chroma (M4-17).
+      RECEIPTDB_TEST_ELASTICSEARCH_URL: http://localhost:24920
+      RECEIPTDB_TEST_OPENSEARCH_URL: http://localhost:24921
+      RECEIPTDB_TEST_CHROMA_URL: http://localhost:24922
+      # The object storage connector (M4-05): MinIO with ElasticMQ as its SQS, fake-gcs-server and Azurite, started below.
+      RECEIPTDB_TEST_MINIO_URL: http://localhost:24900
+      RECEIPTDB_TEST_SQS_URL: http://localhost:24932
+      RECEIPTDB_TEST_GCS_URL: http://localhost:24943
+      RECEIPTDB_TEST_AZURITE_BLOB_URL: http://localhost:24910/devstoreaccount1
+      RECEIPTDB_TEST_AZURITE_QUEUE_URL: http://localhost:24911/devstoreaccount1
+    # The services are started by the steps below, not as service containers: each shard pulls only the images its own
+    # tests need (scripts/ci_services.py reads them from the files the shard collects), in parallel, from the ghcr.io
+    # mirror pinned by digest (.github/service-images.txt, mirror-images.yml). Docker Hub and docker.elastic.co pulls
+    # took 21-24 minutes of a shard's 45 on 2026-11-05 (one Elasticsearch layer, 20) and refused one on 2026-11-04.
+    permissions: { contents: read, packages: read }  # packages: the mirror's images, private as the repository is
+    steps:
+      # The preinstalled toolchains nothing here uses go (some 20 GB; setup-python's cache stays): the tests' stores
+      # write to the disk the images leave, and MinIO answers 507 below its free-space floor (BU-1). In the background
+      # (it takes 1-5 minutes), awaited before the tests; `df` before and after puts the figure in the log.
+      - name: Free the runner's disk
+        run: |
+          df -h /
+          (sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL; touch /tmp/disk-freed) &
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }  # the upgrade tests run a past release's code from git history
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - name: Install
+        # From uv.lock, which takes torch from the CPU index on Linux: the default wheel brings CUDA's nvidia-* packages,
+        # several GB the runner's disk can't hold beside the service containers (G-17). Playwright is the ci group's. The
+        # coverage group's wheel installs coverage's start-up .pth, which measures a process only while
+        # COVERAGE_PROCESS_START is set (the Test step alone, M5-12); anthropic so its adapter's tests run, not skip.
+        run: |
+          uv sync --frozen --extra dev --extra server --extra langchain --extra langgraph --extra llamaindex --extra haystack --extra client --extra mcp --extra office --extra otel --extra anthropic --group ci --group coverage
+          python -m playwright install --with-deps chromium  # the explorer test
+      - name: Lint
+        run: ruff check receiptdb demo bench tests
+      - name: The shard's service images  # pulled by digest and tagged with their upstream names: the steps below run those
+        id: services
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          python scripts/ci_services.py prepare --shard "${{ matrix.shard }}/6" --leg "${{ matrix.leg.image }}" \
+            --files "${{ runner.temp }}/shard-files.txt"  # the Test step stops if its shard's files differ (FY-3)
+      - name: Postgres and PgBouncer  # every shard; on a network of their own, where Vault reaches Postgres as `postgres`
+        run: |
+          docker network create ci
+          docker run -d --name postgres --network ci -p 54329:5432 --shm-size 1g -e POSTGRES_USER=receipt \
+            -e POSTGRES_PASSWORD=receipt -e POSTGRES_DB=receipt "${{ matrix.leg.image }}"
+          bouncer() {  # PORT MODE [ENV...]
+            docker run -d --name "pgbouncer-$2" --network ci -p "$1:5432" -e DB_HOST=postgres -e DB_USER=receipt \
+              -e DB_PASSWORD=receipt -e DB_NAME=receipt -e AUTH_TYPE=scram-sha-256 -e "POOL_MODE=$2" "${@:3}" \
+              -e MAX_CLIENT_CONN=200 -e IGNORE_STARTUP_PARAMETERS=extra_float_digits edoburu/pgbouncer:v1.24.1-p1
+          }
+          bouncer 24330 transaction -e DEFAULT_POOL_SIZE=4 -e MAX_PREPARED_STATEMENTS=200  # a pool of 4 backends: requests share and switch backends (M1-02); prepares tracked (M6-34 (b))
+          bouncer 24331 session
+          for i in $(seq 1 60); do docker exec postgres pg_isready -U receipt -d receipt -h 127.0.0.1 && break; sleep 1; done
+          docker exec postgres pg_isready -U receipt -d receipt -h 127.0.0.1
+      - name: The importers' vector stores  # M3-16 and M4-17; they start in tens of seconds, so first, and awaited last
+        if: steps.services.outputs.importers == 'true'
+        run: |
+          docker run -d --name qdrant -p 24633:6333 qdrant/qdrant:v1.19.1
+          # The runner's disk is past Weaviate's default 90% before the tests start, and it then refuses writes
+          # ("store is read-only due to: resource pressure", AV-5); the importers' tests write kilobytes.
+          docker run -d --name weaviate -p 24680:8080 -e AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED=true \
+            -e PERSISTENCE_DATA_PATH=/var/lib/weaviate -e DEFAULT_VECTORIZER_MODULE=none -e CLUSTER_HOSTNAME=node1 \
+            -e DISK_USE_WARNING_PERCENTAGE=95 -e DISK_USE_READONLY_PERCENTAGE=99 cr.weaviate.io/semitechnologies/weaviate:1.39.8
+          # Pinecone Local: one emulated serverless index, dimension 8, cosine
+          docker run -d --name pinecone -p 24640:5081 -e PORT=5081 -e INDEX_TYPE=serverless -e VECTOR_TYPE=dense \
+            -e DIMENSION=8 -e METRIC=cosine ghcr.io/pinecone-io/pinecone-index:v1.0.0.rc0
+          # Elasticsearch and OpenSearch as docker-compose.yml starts them: the disk thresholds off, since the runner's
+          # disk is past them
+          docker run -d --name elasticsearch -p 24920:9200 -e discovery.type=single-node -e xpack.security.enabled=false \
+            -e xpack.ml.enabled=false -e stack.templates.enabled=false -e cluster.routing.allocation.disk.threshold_enabled=false \
+            -e "ES_JAVA_OPTS=-Xms384m -Xmx384m" docker.elastic.co/elasticsearch/elasticsearch:9.5.5
+          docker run -d --name opensearch -p 24921:9200 -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true \
+            -e DISABLE_INSTALL_DEMO_CONFIG=true -e cluster.routing.allocation.disk.threshold_enabled=false \
+            -e "OPENSEARCH_JAVA_OPTS=-Xms384m -Xmx384m" opensearchproject/opensearch:3.9.0
+          docker run -d --name chroma -p 24922:8000 chromadb/chroma:1.5.9
+      - name: Phoenix  # Arize Phoenix for the answer spans (M3-07), authentication on; ready is awaited below
+        if: steps.services.outputs.phoenix == 'true'
+        run: |
+          docker run -d --name phoenix -p 24606:6006 -e PHOENIX_ENABLE_AUTH=true -e PHOENIX_SECRET=receiptdb-test-phoenix-secret-0123456789 \
+            -e PHOENIX_ADMIN_SECRET=receiptdb-test-phoenix-admin-0123456789 arizephoenix/phoenix:version-20.19.0
+      - name: Database versions  # what this leg runs on, in the log (and its search switches)
+        run: echo "search switches (fewer messages, generic plan) ${{ matrix.leg.levers || 'the defaults, on' }}" && python -c "import psycopg; from receiptdb.ledger import database_versions; c = psycopg.connect('$RECEIPTDB_DIRECT_DSN', autocommit=True); c.execute('CREATE EXTENSION IF NOT EXISTS vector'); print(database_versions(c))"
+      - name: PgBouncer reachable  # the pooler tests skip silently without it; fail here instead
+        run: python -c "import psycopg; psycopg.connect('$RECEIPTDB_TEST_PGBOUNCER_TRANSACTION_DSN').close(); psycopg.connect('$RECEIPTDB_TEST_PGBOUNCER_SESSION_DSN').close()"
+      - name: Vault, in dev mode and not  # dev mode: in memory, root token `root`, never sealed; and the uninitialised and sealed rows
+        if: steps.services.outputs.vault == 'true'
+        run: |
+          docker run -d --name vault --network ci -p 24382:8200 -e VAULT_DEV_ROOT_TOKEN_ID=root -e VAULT_ADDR=http://127.0.0.1:8200 \
+            hashicorp/vault:2.1.1
+          docker run -d --name vault-sealed -p 24383:8200 -e 'VAULT_LOCAL_CONFIG={"storage": {"inmem": {}}, "listener": {"tcp": {"address": "0.0.0.0:8200", "tls_disable": true}}, "disable_mlock": true}' hashicorp/vault:2.1.1 server
+          for i in $(seq 1 30); do curl -sf -o /dev/null http://localhost:24382/v1/sys/health && curl -s http://localhost:24383/v1/sys/seal-status && break; sleep 1; done
+          curl -sf -o /dev/null http://localhost:24382/v1/sys/health && curl -s http://localhost:24383/v1/sys/seal-status
+      - name: The OpenTelemetry Collector  # a config file from the checkout
+        if: steps.services.outputs.collector == 'true'
+        run: |
+          mkdir -p /tmp/collector
+          docker run -d --name collector --user 0:0 -v "$PWD/tests/collector.yaml:/etc/otelcol-contrib/config.yaml:ro" \
+            -v /tmp/collector:/out -p 24388:8088 -p 24318:4318 -p 24514:6514 otel/opentelemetry-collector-contrib:0.161.0
+          for i in $(seq 1 30); do curl -s -o /dev/null http://localhost:24318/v1/logs && break; sleep 1; done
+      - name: Marquez  # after its own database (M3-08); the live tests skip without it
+        if: steps.services.outputs.marquez == 'true'
+        run: |
+          docker run -d --name marquez-db -p 24501:5432 -e POSTGRES_USER=marquez -e POSTGRES_PASSWORD=marquez -e POSTGRES_DB=marquez \
+            postgres:17-alpine
+          for i in $(seq 1 60); do docker exec marquez-db pg_isready -U marquez -d marquez -h 127.0.0.1 && break; sleep 1; done
+          docker run -d --name marquez --network host -e POSTGRES_HOST=localhost -e POSTGRES_PORT=24501 \
+            -e SEARCH_ENABLED=false -e MARQUEZ_PORT=24500 -e MARQUEZ_ADMIN_PORT=24502 marquezproject/marquez:0.50.0
+          for i in $(seq 1 90); do curl -sf -o /dev/null http://localhost:24500/api/v1/namespaces && break; sleep 2; done
+          curl -sf -o /dev/null http://localhost:24500/api/v1/namespaces || { docker ps -a; docker logs marquez 2>&1 | tail -60; exit 1; }  # a start that failed says why
+      - name: SpiceDB and OpenFGA  # in memory (M3-10, ADR-0025); the engine tests skip without them
+        if: steps.services.outputs.authz == 'true'
+        run: |
+          docker run -d --name spicedb -p 24443:8443 authzed/spicedb:v1.56.2 serve --grpc-preshared-key receipt \
+            --datastore-engine memory --http-enabled
+          docker run -d --name openfga -p 24480:8080 openfga/openfga:v1.21.0 run
+          for i in $(seq 1 30); do curl -sf -o /dev/null http://localhost:24443/healthz && curl -sf -o /dev/null http://localhost:24480/healthz && break; sleep 1; done
+          curl -sf -o /dev/null http://localhost:24443/healthz && curl -sf -o /dev/null http://localhost:24480/healthz
+      - name: MinIO, ElasticMQ, fake-gcs-server and Azurite  # the object store tests (M4-05) skip without them
+        if: steps.services.outputs.objects == 'true'
+        run: |
+          docker run -d --name minio -p 24900:9000 -e MINIO_ROOT_USER=receipt -e MINIO_ROOT_PASSWORD=receipt-secret \
+            cgr.dev/chainguard/minio:sha256-59667194421209c2c1eacbe761e24787e047985c5dfa96b15da9b59fe9b55cd0 server /data
+          docker run -d --name elasticmq -p 24932:9324 softwaremill/elasticmq-native:1.6.14
+          docker run -d --name fake-gcs -p 24943:4443 fsouza/fake-gcs-server:1.52.3 -scheme http -port 4443 \
+            -public-host localhost:24943
+          docker run -d --name azurite -p 24910:10000 -p 24911:10001 mcr.microsoft.com/azure-storage/azurite:3.35.0 \
+            azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --skipApiVersionCheck --loose
+          ready() { curl -sf -o /dev/null http://localhost:24900/minio/health/live && curl -sf -o /dev/null "http://localhost:24932/?Action=ListQueues" \
+            && curl -sf -o /dev/null http://localhost:24943/storage/v1/b && curl -s -o /dev/null http://localhost:24910/ && curl -s -o /dev/null http://localhost:24911/; }
+          for i in $(seq 1 30); do ready && break; sleep 1; done; ready
+      - name: Phoenix ready  # it starts in tens of seconds; the live answer-span tests skip without it, so wait here
+        if: steps.services.outputs.phoenix == 'true'
+        run: for i in $(seq 1 90); do curl -sf -o /dev/null http://localhost:24606/healthz && break; sleep 2; done; curl -sf http://localhost:24606/healthz
+      - name: The importers' vector stores ready  # their round trips skip without them, so wait here
+        if: steps.services.outputs.importers == 'true'
+        run: |
+          ready() { curl -sf -o /dev/null http://localhost:24633/healthz && curl -sf -o /dev/null http://localhost:24680/v1/.well-known/ready \
+            && curl -sf -o /dev/null -X POST -H 'content-type: application/json' -d '{}' http://localhost:24640/describe_index_stats \
+            && curl -sf -o /dev/null http://localhost:24920/ && curl -sf -o /dev/null http://localhost:24921/ \
+            && curl -sf -o /dev/null http://localhost:24922/api/v2/heartbeat; }
+          for i in $(seq 1 120); do ready && break; sleep 1; done; ready
+      - name: Service containers, and the disk  # what started, in the log; then 20 GB free (the tests started with 24
+        # when every shard ran every service), or the toolchains all gone
+        run: |
+          docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}'
+          free() { [ -e /tmp/disk-freed ] || [ "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" -ge 20 ]; }
+          for i in $(seq 1 600); do free && break; sleep 1; done; free || { df -h /; exit 1; }  # a slow runner says why
+          df -h /
+      - name: Test
+        env:
+          # line coverage of this checkout's files (M5-12; pyproject.toml's [tool.coverage]), the pytest process and
+          # every process it starts; absolute, so an upgrade test's old tree, run with its cwd there, isn't measured
+          COVERAGE_PROCESS_START: ${{ github.workspace }}/pyproject.toml
+          COVERAGE_FILE: ${{ github.workspace }}/.coverage
+          RECEIPTDB_SRC: ${{ github.workspace }}
+          RECEIPTDB_TEST_SHARD: ${{ matrix.shard }}/6  # this step alone: the later steps' pytest runs name their file
+          RECEIPTDB_TEST_SHARD_REPORT: ${{ github.workspace }}/shard-report.json
+          # the files the services step started this shard's services for: a different set stops the run (FY-3)
+          RECEIPTDB_TEST_SHARD_FILES: ${{ runner.temp }}/shard-files.txt
+        run: df -h / && python -m pytest -q tests  # the disk left once every store is up (BU-1)
+      - name: Coverage data  # one data file and one shard report per shard, named by its leg and shard, for the coverage job
+        # (a failed shard's too: its report has the seconds `check-shards.py --write` rebalances from)
+        if: success() || failure()
+        id: cov
+        run: |
+          python -m coverage combine -q && python -m coverage report --format=total
+          leg=$(echo "${{ matrix.leg.image }}-${{ matrix.leg.pooler }}" | tr '/:' '--')
+          mkdir -p coverage-data && mv .coverage "coverage-data/.coverage.$leg-${{ matrix.shard }}"
+          mv shard-report.json "coverage-data/shard.$leg.${{ matrix.shard }}.json"
+          echo "leg=$leg-shard${{ matrix.shard }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: coverage-leg-${{ steps.cov.outputs.leg }}
+          path: coverage-data/
+          include-hidden-files: true  # coverage's data files start with a dot
+          retention-days: 14
+          overwrite: true  # a failed shard uploads, so its re-run (wait.sh's G-23 rerun of failed jobs) uploads the same name again
+      - name: Offline demos  # once a leg
+        if: matrix.shard == 1
+        run: python -m demo.flagship && python -m demo.run_demo
+      - name: A real Postgres crash mid-retract (M2-19; restarts the database, so it runs last, on one leg)
+        if: matrix.leg.image == 'pgvector/pgvector:pg17' && matrix.leg.pooler == 'session' && matrix.shard == 2
+        env:
+          RECEIPTDB_CRASH_TESTS: "1"
+          RECEIPTDB_DSN: postgresql://receipt:receipt@localhost:54329/receipt
+        run: python -m pytest -q tests/test_crash.py
+
+  fault-histories:
+    # The fault harness (M5-46 piece 7, an RC1 gate; the design's D3), in both pooler modes: every lifecycle operation
+    # cut mid-transaction and after COMMIT, every plant's case (each must break exactly its invariants: a plant run
+    # that passes fails the job) and 20 s of the erasure workload under cuts. A job of its own, beside the python legs,
+    # not a step on one: a leg runs close to its 60 minutes, and the step's 3 to 4 took #200's session leg over them.
+    # It starts its own Postgres and PgBouncers (bench/faults/stack.py: the harness reads PgBouncer's console), so it
+    # needs no services, on ports below the runner's ephemeral range. A budget of 5 minutes: the 42 took 96 s in a
+    # Linux container at two CPUs. -v names each case as it finishes and --durations the slowest, so a run near the
+    # budget shows where its time went.
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested == '' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.only == ''
+    concurrency: { group: "ci-${{ github.event_name }}-${{ github.ref }}-fault-histories", cancel-in-progress: true }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RECEIPTDB_TEST_STRICT_SKIPS: "1"  # a skip here fails the job unless tests/skips.py allows it (M5-12)
+      RECEIPTDB_FAULT_HISTORIES: "1"
+      RECEIPTDB_FAULT_PORT_BASE: "24700"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - name: Install  # from uv.lock, as the nightly installs it
+        run: uv sync --frozen --extra dev --extra server
+      - name: The images  # pulled before the run, so its stack starts in seconds
+        run: docker pull -q pgvector/pgvector:0.8.2-pg16 && docker pull -q edoburu/pgbouncer:v1.24.1-p1
+      - name: The fault harness, wire-triggered cuts and a short randomized run (M5-46; starts its own containers)
+        run: python -m pytest -v --durations=10 tests/test_fault_histories.py
+        env:  # the runner context exists only in a step's env, not a job's (a job-level one fails the workflow file)
+          RECEIPTDB_FAULT_OUT: ${{ runner.temp }}/fault-histories
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Kept when the run fails or the job is cancelled (its timeout): the runs so far say why.
+        if: failure() || cancelled()
+        with:
+          name: fault-histories
+          path: ${{ runner.temp }}/fault-histories/  # each case's history, report and server log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  coverage:
+    # The union of the legs against tests/coverage_floors.json (M5-12): the transaction leg alone runs pooling.scoped's
+    # per-request paths, a four-leg run's PostgreSQL 16 leg the version branches. Runs when every leg passed. Its
+    # shards' reports first: each leg's shards ran every test once, and their union checked the stable responses.
+    needs: python
+    concurrency: { group: "ci-${{ github.event_name }}-${{ github.ref }}-coverage", cancel-in-progress: true }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - run: uv sync --frozen --only-group coverage  # coverage alone, from the lock
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: "coverage-leg-*", merge-multiple: true, path: coverage-data }  # two legs or four, the same way
+      - name: The shards
+        run: python scripts/check-shards.py coverage-data
+      - name: Combine the legs
+        run: python -m coverage combine -q coverage-data && python -m coverage json -q -o coverage.json && python -m coverage report --format=total
+      - name: Check the floors
+        run: python scripts/check-coverage.py coverage.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: coverage-union, path: coverage.json, retention-days: 30, overwrite: true }  # what --write reads; overwrite: a rerun uploads the same name
+
+  reference:
+    # A push of only docs/ and CHANGELOG.md (`docs_only`): the four test files that read them (test_changelog since M6-07), on one Postgres, instead
+    # of the legs (M5-28). About 3 billed minutes against 130.
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested == '' && needs.changes.outputs.docs_only == 'true'
+    concurrency: { group: "ci-${{ github.event_name }}-${{ github.ref }}-reference", cancel-in-progress: true }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env: { POSTGRES_USER: receipt, POSTGRES_PASSWORD: receipt, POSTGRES_DB: receipt }
+        ports: ["54329:5432"]
+        options: --health-cmd "pg_isready -U receipt -d receipt" --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - name: Install
+        run: |
+          uv sync --frozen --extra dev --extra server
+      - name: Test the documents against the code
+        env:
+          RECEIPTDB_DSN: postgresql://receipt:receipt@localhost:54329/receipt
+        run: python -m pytest -q tests/test_reference.py tests/test_version.py tests/test_config.py tests/test_changelog.py
+
+  changelog:
+    # A pull request whose diff changes shipped code (the packages, the TypeScript client's source, the chart and compose
+    # files, a Dockerfile) adds a line to CHANGELOG.md, or carries the `no-changelog` label (decision 98 (E),
+    # docs/releases.md): release step 2 then moves notes that exist. The labels are read when the job runs, so adding
+    # the label and re-running this job is enough.
+    if: github.event_name == 'pull_request'
+    concurrency: { group: "ci-${{ github.event_name }}-${{ github.ref }}-changelog", cancel-in-progress: true }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: read, pull-requests: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }
+      - id: n
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shipped='^(receiptdb/|clients/typescript/src/|deploy/)|(^|/)Dockerfile$'
+          files=$(git diff --name-only "$BASE...$SHA")
+          if ! grep -qE "$shipped" <<<"$files"; then echo "no shipped code changed"; exit 0; fi
+          if grep -qx 'CHANGELOG.md' <<<"$files"; then echo "CHANGELOG.md changed"; exit 0; fi
+          labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels -q '.labels[].name' 2>/dev/null || true)
+          if grep -qx 'no-changelog' <<<"$labels"; then echo "labelled no-changelog"; exit 0; fi
+          echo "::error::this pull request changes shipped code and not CHANGELOG.md: add a line under [Unreleased], or the no-changelog label and re-run this job"
+          exit 1
+
+  typescript:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested == '' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.only != 'docker'
+    concurrency: { group: "ci-${{ github.event_name }}-${{ github.ref }}-typescript", cancel-in-progress: true }
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env: { POSTGRES_USER: receipt, POSTGRES_PASSWORD: receipt, POSTGRES_DB: receipt }
+        ports: ["54329:5432"]
+        options: --health-cmd "pg_isready -U receipt -d receipt" --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: "22" }
+      - name: Install  # both from their locks: uv.lock, and package-lock.json with no unlocked fallback
+        run: |
+          uv sync --frozen --extra server
+          cd clients/typescript && npm ci
+      - name: Start API
+        run: |
+          python -c "from receiptdb import Ledger; Ledger.connect(schema='receipt_test_ts').init_schema(reset=True)"
+          RECEIPTDB_API_KEY=ts-test receipt --schema receipt_test_ts serve --port 8399 &
+          for i in $(seq 1 50); do curl -sf http://127.0.0.1:8399/health && break; sleep 0.3; done
+      - name: Test TypeScript client
+        run: cd clients/typescript && RECEIPTDB_URL=http://127.0.0.1:8399 RECEIPTDB_API_KEY=ts-test npm test
+
+  docker:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested == '' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.only != 'npm'
+    concurrency: { group: "ci-${{ github.event_name }}-${{ github.ref }}-docker", cancel-in-progress: true }
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - run: uv sync --frozen --only-group image-lock  # what scripts/check-image-lock.py imports, from the lock
+      - run: docker build -t receiptdb .
+      # Smoke test: the image's server and optional modules import with what the image installs.
+      - run: docker run --rm receiptdb python -c "import receiptdb.server, receiptdb.webhooks, receiptdb.metrics; receiptdb.server.create_app"
+      # Each image reads a PDF, a Word and a PowerPoint file, as `receipt ingest` and the object stores do (BZ-9).
+      - run: docker run --rm -v "$PWD/scripts/image-smoke.py:/tmp/image-smoke.py:ro" receiptdb python /tmp/image-smoke.py
+      # Each image holds exactly the lock's set for its Dockerfile's extras, and no pip (M5-04).
+      - run: python scripts/check-image-lock.py receiptdb
+      # Trivy on each image when a dependency changed (M5-04 piece 3): a High or Critical with a fix fails the run
+      - run: '[ "${{ needs.changes.outputs.deps }}" != true ] || scripts/scan-trivy.sh image receiptdb'
+
+  kind:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested == '' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.only != 'npm'
+    concurrency: { group: "ci-${{ github.event_name }}-${{ github.ref }}-kind", cancel-in-progress: true }
+    # The Helm chart on a kind cluster (M6-06): installed from the base commit's chart and image in a namespace enforcing
+    # the `restricted` Pod Security Standard, a write, search and retraction through the Service and each replica, the
+    # retention CronJob once, then upgraded to this commit's chart and image with the data kept (scripts/kind-smoke.sh).
+    # kind, kubectl and Helm are checked by hash and the node image is a digest (scripts/kind-tools.sh). Nothing is
+    # pushed and the job holds no secret (the key is made in the run). Every code run: this repository's minutes are free.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 2 }  # the first parent, a push's base; a pull request's base is fetched by the script if missing
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      # pytest and PyYAML for the chart's render tests, and Presidio (no model) for the analyzer's registry file
+      # against the locked presidio-analyzer (M6-31), from the lock
+      - run: uv sync --frozen --extra dev --extra pii
+      - run: dir=$(scripts/kind-tools.sh) && echo "$dir" >> "$GITHUB_PATH"  # a failed download or hash stops here
+      - name: The chart's render tests with the pinned Helm
+        run: python -m pytest -q --noconftest tests/test_helm_chart.py
+      - name: Install, smoke-test and upgrade on kind
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: scripts/kind-smoke.sh ${BASE:-HEAD^}
+

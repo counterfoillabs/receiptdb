@@ -1,0 +1,277 @@
+# Accepted Semgrep findings: the repository outside ee/ (roadmap M5-44; scripts/scan-semgrep.py).
+# Each entry: the rule, its severity, a one-line reason, who accepted it, when, an expiry at most 90 days on (past it the
+# entry no longer applies, as security/'s other files), and each place by its path and the
+# fingerprint of the matched code (`scripts/scan-semgrep.py --stubs` prints them; the line in a comment is a hint from when
+# the place was first recorded, refreshed by `--stubs`, and may have drifted). An edited match gets a new fingerprint and is read again; an entry that matches nothing is printed as stale.
+# Only an ERROR finding fails CI; the WARNINGs are accepted too, so the report is clean and a new one stands out.
+# tests/test_security_ignores.py checks every entry's fields.
+
+[[accept]]
+rule = "javascript.browser.security.insecure-document-method"
+severity = "ERROR"
+reason = "The landing page's lineage diagram: the SVG is built from constants in the same script, with labels escaped; no input from the visitor, the URL or a request reaches it."
+accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
+date = 2026-11-27
+expires = 2027-02-25
+at = [
+    { path = "site/receiptdb/js/main.js", match = "e2e4700f5b595480" },  # line 109
+]
+
+[[accept]]
+rule = "javascript.browser.security.insecure-innerhtml"
+severity = "ERROR"
+reason = "The landing page's lineage diagram: the SVG is built from constants in the same script, with labels escaped; no input from the visitor, the URL or a request reaches it."
+accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
+date = 2026-11-27
+expires = 2027-02-25
+at = [
+    { path = "site/receiptdb/js/main.js", match = "e2e4700f5b595480" },  # line 109
+]
+
+[[accept]]
+rule = "javascript.lang.security.html-in-template-string"
+severity = "WARNING"
+reason = "The same diagram's SVG fragments: coordinates computed from the layout and names from constants in the script, labels escaped."
+accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
+date = 2026-11-27
+expires = 2027-02-25
+at = [
+    { path = "site/receiptdb/js/main.js", match = "315dbfd3dd410d5b" },  # line 51 (re-anchored: the SVG opening tag gained its role and title)
+    { path = "site/receiptdb/js/main.js", match = "920a6cd6fdb50643" },  # line 50
+    { path = "site/receiptdb/js/main.js", match = "920a6cd6fdb50643" },  # line 50
+    { path = "site/receiptdb/js/main.js", match = "4403744c2b70e44b" },  # line 63
+    { path = "site/receiptdb/js/main.js", match = "96627c0b2e1fe5e6" },  # line 67
+    { path = "site/receiptdb/js/main.js", match = "915b37731e9e6ff4" },  # line 68
+]
+
+[[accept]]
+rule = "javascript.lang.security.audit.unsafe-dynamic-method"
+severity = "WARNING"
+reason = "The web demo's step views and titles: the index is the demo's own step counter S.step, set only by go(): from the demo's buttons and keys, or from a `#step=N` deep link that linkedStep() reads as one digit and bounds to 1..7. It indexes the script's constant list of step functions and its TITLES object, whose keys are 1 to 7; no other text of a visitor or a request selects the function."
+accepted_by = "Counterfoil Labs (Fable, overnight 2026-12-01; accepted by Joel 2026-12-01)"
+date = 2026-12-01
+expires = 2027-03-01
+at = [
+    { path = "examples/demo/web/app.js", match = "51cf022f5bc99c5a" },  # line 1488 (stepView)
+    { path = "examples/demo/web/app.js", match = "ba04f7fd8b0e6119" },  # line 1975 (TITLES[S.step]())
+]
+
+[[accept]]
+rule = "python.lang.security.audit.dangerous-subprocess-use-audit"
+severity = "ERROR"
+reason = "The web demo's launcher starts the server as an argument list with no shell: this interpreter, the demo's schema, loopback and a port chosen by the person running the demo."
+accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
+date = 2026-11-27
+expires = 2027-02-25
+at = [
+    { path = "examples/demo/web/launch.py", match = "ee796016e8a9556f" },  # line 66
+]
+
+[[accept]]
+rule = "python.lang.security.audit.dangerous-subprocess-use-audit"
+severity = "ERROR"
+reason = "The web demo runs the operator's `verify-erasure` check as an argument list with no shell; every argument is a constant or a file the demo wrote, never text from the page."
+accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
+date = 2026-11-27
+expires = 2027-02-25
+at = [
+    { path = "examples/demo/web/app.py", match = "fc188ff397e2e7fa" },  # line 450 (Quillmere.verify_erasure)
+]
+
+[[accept]]
+rule = "python.lang.security.audit.dangerous-subprocess-use-audit"
+severity = "ERROR"
+reason = "The web demo runs the operator's `verify-receipt` check as an argument list with no shell; text edited on the page is written into the receipt file's JSON and is never part of the command."
+accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
+date = 2026-11-27
+expires = 2027-02-25
+at = [
+    { path = "examples/demo/web/app.py", match = "1e3d5615bfd24961" },  # line 490 (Quillmere.verify_receipt)
+]
+
+[[accept]]
+rule = "python.lang.security.audit.dangerous-subprocess-use-audit"
+severity = "ERROR"
+reason = "Examples and maintainers' scripts run a fixed tool (this interpreter, `uv`, `docker`, `crane`, a headless browser, the `receipt` CLI) as an argument list with no shell; the arguments are the script's constants or its own command line, and none is served to a network caller."
+accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
+date = 2026-11-27
+expires = 2027-02-25
+at = [
+    { path = "examples/demo/assistant.py", match = "26940005e0ddcd4b" },  # line 319 (the demo's verify-erasure: sys.executable, constants and the database's own schema name)
+    { path = "examples/every_copy/walkthrough.py", match = "989da340b386ee7e" },  # line 89 (run_command: this interpreter, constants, and the example's schema, RECEIPTDB_EXAMPLE_SCHEMA of the person running it)
+    { path = "scripts/audit-deps.py", match = "d5d2a904b7ca3d3c" },  # line 91
+    { path = "scripts/ci_services.py", match = "debc3ffa1df1babe" },  # line 107 (docker, crane and pytest; the images from .github/service-images.txt)
+    { path = "scripts/check-image-lock.py", match = "540112c6a0854553" },  # line 65
+    { path = "scripts/export-community.py", match = "51dd82756b6d518b" },  # line 312
+    { path = "scripts/scan-semgrep.py", match = "026bac8a75636e8c" },  # line 90
+    { path = "scripts/site-shots.py", match = "73f1e762dcf89b72" },  # line 127
+    { path = "scripts/validate-kms.py", match = "c932d09f58218338" },  # line 150
+    { path = "scripts/validate-kms.py", match = "f5c360990d121ece" },  # line 348
+    { path = "scripts/validate-managed.py", match = "128ad28f6c1ac1cd" },  # line 61 (start_server: this interpreter, the script's schema and its own --port, an int; the environment of the person running it)
+]
+
+[[accept]]
+rule = "python.lang.security.audit.dangerous-subprocess-use-tainted-env-args"
+severity = "ERROR"
+reason = "The web demo's launcher starts the server as an argument list with no shell: this interpreter, the demo's schema, loopback and a port chosen by the person running the demo."
+accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
+date = 2026-11-27
+expires = 2027-02-25
+at = [
+    { path = "examples/demo/web/launch.py", match = "ee796016e8a9556f" },  # line 66
+]
+
+[[accept]]
+rule = "python.lang.security.audit.dangerous-subprocess-use-tainted-env-args"
+severity = "ERROR"
+reason = "Maintainer and demo scripts: the values Semgrep marks as tainted are the script's own command line and environment, set by the person running it, passed as single arguments with no shell."
+accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
+date = 2026-11-27
+expires = 2027-02-25
+at = [
+    { path = "scripts/site-shots.py", match = "b4c72cd984ef600b" },  # line 127
+]
+
+[[accept]]
+rule = "python.lang.security.audit.dynamic-urllib-use-detected"
+severity = "WARNING"
+reason = "Maintainers' scan scripts fetch the server they were pointed at on their command line (or the local browser they started); the URL is the operator's own argument."
+accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
+date = 2026-11-27
+expires = 2027-02-25
+at = [
+    { path = "scripts/check-zap-surface.py", match = "393864dfb283f4cc" },  # line 31
+    { path = "scripts/site-shots.py", match = "e5b8ed5dc9be1a62" },  # line 135
+    { path = "scripts/zap_plan.py", match = "3e177e942e2ba1e4" },  # line 102
+]
+
+[[accept]]
+rule = "python.lang.security.audit.formatted-sql-query"
+severity = "WARNING"
+reason = "Each statement binds every value as a parameter; the text formatted in is a constant of the module, a staging table's name derived from the schema version, or an integer. No caller-supplied value is part of the SQL text."
+accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
+date = 2026-11-27
+expires = 2027-02-25
+at = [
+    { path = "receiptdb/ledger.py", match = "72eb2a4e60c12229" },  # line 1525
+    { path = "receiptdb/ledger.py", match = "af6e0b8962484bce" },  # line 2797
+    { path = "receiptdb/ledger.py", match = "e4cdffd66c8b5b09" },  # line 2798
+    { path = "receiptdb/ledger.py", match = "429f7d5f83e881df" },  # line 2988
+    { path = "receiptdb/ledger.py", match = "f72bf1114d1f3a2d" },  # line 3000
+    { path = "receiptdb/ledger.py", match = "45233a7cadfca288" },  # line 3001
+    { path = "receiptdb/ledger.py", match = "03094a1514a1e08d" },  # line 3115
+    { path = "receiptdb/ledger.py", match = "0d5356e2b485c3a5" },  # line 4805
+    { path = "receiptdb/ledger.py", match = "bff375e08a46bfdf" },  # line 4851
+    { path = "receiptdb/ledger.py", match = "bdd0957b7af0e891" },  # line 4867
+    { path = "receiptdb/ledger.py", match = "c14cd2699a15f1d4" },  # line 6863
+    { path = "receiptdb/ledger.py", match = "c2a749ecb6d0fe55" },  # line 6875
+    { path = "receiptdb/migrate.py", match = "2c0b5ce684a0bc36" },  # line 264
+]
+
+[[accept]]
+rule = "local.psycopg-execute-built-sql"
+severity = "ERROR"
+reason = "The SQL text is assembled only from constants and literals chosen in code; every value, including every caller-supplied one, is a bound parameter."
+accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
+date = 2026-11-27
+expires = 2027-02-25
+at = [
+    { path = "receiptdb/importers.py", match = "d6b93fba00a4f3f7" },  # line 832
+    { path = "receiptdb/ingest.py", match = "2fe03c8bcf78033c" },  # line 138
+    { path = "receiptdb/ledger.py", match = "bbb3776c6fe08c3a" },  # line 1481
+    { path = "receiptdb/ledger.py", match = "d50e42fe3015136c" },  # line 1492
+    { path = "receiptdb/ledger.py", match = "1d31f02ec24e12a6" },  # line 1495
+    { path = "receiptdb/ledger.py", match = "fc8a8c4ba24223d3" },  # line 1499
+    { path = "receiptdb/ledger.py", match = "6e33e49ff52e3583" },  # line 1504
+    { path = "receiptdb/ledger.py", match = "72eb2a4e60c12229" },  # line 1525
+    { path = "receiptdb/ledger.py", match = "ba49c095c47adea5" },  # line 1592
+    { path = "receiptdb/ledger.py", match = "2768590f5539546f" },  # line 2080
+    { path = "receiptdb/ledger.py", match = "ac64980a6231c7c2" },  # line 2130
+    { path = "receiptdb/ledger.py", match = "d0ded475b03c5371" },  # line 2337
+    { path = "receiptdb/ledger.py", match = "eac94bedf1feebd8" },  # line 2461
+    { path = "receiptdb/ledger.py", match = "af6e0b8962484bce" },  # line 2797
+    { path = "receiptdb/ledger.py", match = "e4cdffd66c8b5b09" },  # line 2798
+    { path = "receiptdb/ledger.py", match = "429f7d5f83e881df" },  # line 2988
+    { path = "receiptdb/ledger.py", match = "f72bf1114d1f3a2d" },  # line 3000
+    { path = "receiptdb/ledger.py", match = "45233a7cadfca288" },  # line 3001
+    { path = "receiptdb/ledger.py", match = "03094a1514a1e08d" },  # line 3115
+    { path = "receiptdb/ledger.py", match = "11b46f1376ff4096" },  # line 4319
+    { path = "receiptdb/ledger.py", match = "89a6d081a7a09338" },  # line 4811
+    { path = "receiptdb/ledger.py", match = "bff375e08a46bfdf" },  # line 4851
+    { path = "receiptdb/ledger.py", match = "bdd0957b7af0e891" },  # line 4867
+    { path = "receiptdb/ledger.py", match = "75c99c494e330d72" },  # line 4868
+    { path = "receiptdb/ledger.py", match = "daa03de9bc3fca8d" },  # line 5722
+    { path = "receiptdb/ledger.py", match = "4a77c5c4a1ad2843" },  # line 5765
+    { path = "receiptdb/ledger.py", match = "5ee83256e6e4a13c" },  # line 5786
+    { path = "receiptdb/ledger.py", match = "9435c4d96878d4c6" },  # line 6319
+    { path = "receiptdb/ledger.py", match = "089519f3fa6bb556" },  # line 8290 (re-anchored 2026-12-01, GB-2: sql.SQL(_redact_events_sql(key)) for each key of the constant REDACTED_TEXT_KEYS, `chained` a constant composed as sql.SQL)
+    { path = "receiptdb/ledger.py", match = "c14cd2699a15f1d4" },  # line 6863
+    { path = "receiptdb/ledger.py", match = "c2a749ecb6d0fe55" },  # line 6875
+    { path = "receiptdb/migrate.py", match = "2c0b5ce684a0bc36" },  # line 264
+    { path = "receiptdb/pooling.py", match = "74829d73e5199f43" },  # line 86
+    { path = "receiptdb/pooling.py", match = "f1e7d5d18cdeebd9" },  # line 212
+    { path = "receiptdb/webhooks.py", match = "d44a380158e7817f" },  # line 582
+]
+
+[[accept]]
+rule = "local.psycopg-execute-built-sql"
+severity = "ERROR"
+reason = "Filter, ordering and paging fragments are built from string literals in the method's own code (the access policy's clauses, the cascade's seed queries, the label columns); every caller-supplied value is a bound parameter and no caller-supplied text enters the statement."
+accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
+date = 2026-11-27
+expires = 2027-02-25
+at = [
+    { path = "receiptdb/integrations/langgraph.py", match = "8d26aba21a611242" },  # line 451
+    { path = "receiptdb/integrations/langgraph.py", match = "b99fb7a076bd7bdc" },  # line 491
+    { path = "receiptdb/ledger.py", match = "74f8de7da8ff1a24" },  # line 1741
+    { path = "receiptdb/ledger.py", match = "2ed98debd51b2286" },  # line 2771
+    { path = "receiptdb/ledger.py", match = "942df95fd5a27b75" },  # line 4628
+    { path = "receiptdb/ledger.py", match = "260f2082e6c79f67" },  # line 3390
+    { path = "receiptdb/ledger.py", match = "89389f1ef0fcd734" },  # line 3708
+    { path = "receiptdb/ledger.py", match = "2188980ef89f41ec" },  # line 5305
+    { path = "receiptdb/ledger.py", match = "ff3626833839cb3d" },  # line 5352
+    { path = "receiptdb/ledger.py", match = "f41c534e18c08eb4" },  # line 3976
+    { path = "receiptdb/ledger.py", match = "dc07a0fe040dbf3a" },  # line 4154
+    { path = "receiptdb/ledger.py", match = "7b4559eb9e4885c2" },  # line 4164
+    { path = "receiptdb/ledger.py", match = "a29718ee5fbc4cf1" },  # line 4311
+    { path = "receiptdb/ledger.py", match = "d37bae26f64c33b9" },  # line 4347
+    { path = "receiptdb/ledger.py", match = "9e76380747eb585f" },  # line 4768
+    { path = "receiptdb/ledger.py", match = "df4c07da855c53e6" },  # line 4774
+    { path = "receiptdb/ledger.py", match = "0d5356e2b485c3a5" },  # line 4805
+    { path = "receiptdb/ledger.py", match = "2e461cc8d507e824" },  # line 4829
+    { path = "receiptdb/ledger.py", match = "0f68307127bbc910" },  # line 4834
+    { path = "receiptdb/ledger.py", match = "c2675a89c13bea03" },  # line 4891
+    { path = "receiptdb/ledger.py", match = "92f0cce4d0634a14" },  # line 5043
+    { path = "receiptdb/ledger.py", match = "f47f02ff6fca61fd" },  # line 5154
+    { path = "receiptdb/ledger.py", match = "36df4e28009275f6" },  # line 5207
+    { path = "receiptdb/ledger.py", match = "e9dfdfb39ad7f35d" },  # line 5233
+    { path = "receiptdb/ledger.py", match = "975b75ff30f7aaf0" },  # line 5299
+    { path = "receiptdb/ledger.py", match = "c6b69ac48607301d" },  # line 5330
+    { path = "receiptdb/ledger.py", match = "55321ef017684dc8" },  # line 5458
+    { path = "receiptdb/ledger.py", match = "e818e8586b981f82" },  # line 5475
+    { path = "receiptdb/ledger.py", match = "0be5b25753db391d" },  # line 5539
+    { path = "receiptdb/ledger.py", match = "d11a0c1a37182b5f" },  # line 5640
+    { path = "receiptdb/ledger.py", match = "72f29a10e8277f72" },  # line 5778
+    { path = "receiptdb/ledger.py", match = "1a3b553ec7cce54c" },  # line 5942
+    { path = "receiptdb/ledger.py", match = "f067b659ca478b0b" },  # line 6707
+    { path = "receiptdb/ledger.py", match = "d999ae5ae4263c66" },  # line 6959
+    { path = "receiptdb/ledger.py", match = "c3e59117f27c9d7b" },  # line 9145
+    { path = "receiptdb/ledger.py", match = "7a89357e71436a86" },  # line 8889 (list_records; moved, _open_read)
+    { path = "receiptdb/ledger.py", match = "f2f3d27f83460843" },  # line 7427
+    { path = "receiptdb/ledger.py", match = "518ec58f07a9d3c7" },  # line 8936 (list_readable; moved, _open_read)
+    { path = "receiptdb/ledger.py", match = "a8423b705942d13c" },  # line 7456
+    { path = "receiptdb/memory.py", match = "e831b092ad248f37" },  # line 342
+]
+
+[[accept]]
+rule = "local.psycopg-execute-built-sql"
+severity = "ERROR"
+reason = "Statements composed with psycopg's `sql` module and held in a variable: identifiers through `sql.Identifier`, options through `sql.Literal`, values bound."
+accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
+date = 2026-11-27
+expires = 2027-02-25
+at = [
+    { path = "receiptdb/ledger.py", match = "112b2a64a7877a87" },  # line 3537
+    { path = "receiptdb/ledger.py", match = "112b2a64a7877a87" },  # line 3566
+    { path = "receiptdb/verify.py", match = "7c4e952b10700b7b" },  # line 176
+]

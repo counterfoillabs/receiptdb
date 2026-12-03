@@ -1,0 +1,194 @@
+{
+  "env": {
+    "machine": "x86_64 Linux",
+    "postgres": "17.11 (Debian 17.11-1.pgdg12+2)",
+    "pgvector": "0.8.7",
+    "shared_buffers": "8GB",
+    "dim": 384,
+    "data": "uniform"
+  },
+  "ingest": {
+    "chunks": 2000,
+    "seconds": 5.29,
+    "chunks_per_s": 378.0,
+    "ms_per_chunk": 2.65
+  },
+  "ingest_batch": {
+    "chunks": 20000,
+    "batch": 1000,
+    "readers": 0,
+    "seconds": 3.45,
+    "chunks_per_s": 5790.7,
+    "ms_per_chunk": 0.173
+  },
+  "ingest_batch_restricted": {
+    "chunks": 20000,
+    "batch": 1000,
+    "readers": 100,
+    "seconds": 3.93,
+    "chunks_per_s": 5086.9,
+    "ms_per_chunk": 0.197
+  },
+  "search": {
+    "10000": {
+      "bulk_load_s": 1.6,
+      "raw pgvector (no ReceiptDB)": {
+        "p50_ms": 2.21,
+        "p95_ms": 3.55
+      },
+      "ReceiptDB, default policy": {
+        "p50_ms": 3.93,
+        "p95_ms": 5.08
+      },
+      "ReceiptDB, commercial + min_trust=verified": {
+        "p50_ms": 4.92,
+        "p95_ms": 5.76
+      },
+      "index_build_s": 1.8,
+      "ANN ef_search=40, default policy": {
+        "p50_ms": 2.71,
+        "p95_ms": 3.2,
+        "recall@10": 0.352,
+        "ci95": 0.021,
+        "queries": 200,
+        "min_results": 10
+      },
+      "ANN ef_search=40, commercial + min_trust=verified": {
+        "p50_ms": 2.68,
+        "p95_ms": 3.35,
+        "recall@10": 0.325,
+        "ci95": 0.021,
+        "queries": 200,
+        "min_results": 10
+      },
+      "ANN ef_search=100, default policy": {
+        "p50_ms": 2.84,
+        "p95_ms": 3.26,
+        "recall@10": 0.581,
+        "ci95": 0.022,
+        "queries": 200,
+        "min_results": 10
+      },
+      "ANN ef_search=100, commercial + min_trust=verified": {
+        "p50_ms": 2.87,
+        "p95_ms": 3.43,
+        "recall@10": 0.561,
+        "ci95": 0.022,
+        "queries": 200,
+        "min_results": 10
+      },
+      "ANN ef_search=400, default policy": {
+        "p50_ms": 4.35,
+        "p95_ms": 4.98,
+        "recall@10": 0.935,
+        "ci95": 0.012,
+        "queries": 200,
+        "min_results": 10
+      },
+      "ANN ef_search=400, commercial + min_trust=verified": {
+        "p50_ms": 4.43,
+        "p95_ms": 5.07,
+        "recall@10": 0.932,
+        "ci95": 0.011,
+        "queries": 200,
+        "min_results": 10
+      }
+    },
+    "100000": {
+      "bulk_load_s": 14.9,
+      "raw pgvector (no ReceiptDB)": {
+        "p50_ms": 16.33,
+        "p95_ms": 18.02
+      },
+      "ReceiptDB, default policy": {
+        "p50_ms": 18.15,
+        "p95_ms": 19.79
+      },
+      "ReceiptDB, commercial + min_trust=verified": {
+        "p50_ms": 17.5,
+        "p95_ms": 19.29
+      },
+      "index_build_s": 15.4,
+      "ANN ef_search=40, default policy": {
+        "p50_ms": 3.36,
+        "p95_ms": 4.15,
+        "recall@10": 0.061,
+        "ci95": 0.01,
+        "queries": 200,
+        "min_results": 10
+      },
+      "ANN ef_search=40, commercial + min_trust=verified": {
+        "p50_ms": 3.26,
+        "p95_ms": 3.95,
+        "recall@10": 0.06,
+        "ci95": 0.011,
+        "queries": 200,
+        "min_results": 10
+      },
+      "ANN ef_search=100, default policy": {
+        "p50_ms": 4.24,
+        "p95_ms": 7.86,
+        "recall@10": 0.132,
+        "ci95": 0.016,
+        "queries": 200,
+        "min_results": 10
+      },
+      "ANN ef_search=100, commercial + min_trust=verified": {
+        "p50_ms": 6.65,
+        "p95_ms": 7.88,
+        "recall@10": 0.128,
+        "ci95": 0.014,
+        "queries": 200,
+        "min_results": 10
+      },
+      "ANN ef_search=400, default policy": {
+        "p50_ms": 14.41,
+        "p95_ms": 16.68,
+        "recall@10": 0.35,
+        "ci95": 0.021,
+        "queries": 200,
+        "min_results": 10
+      },
+      "ANN ef_search=400, commercial + min_trust=verified": {
+        "p50_ms": 14.54,
+        "p95_ms": 18.66,
+        "recall@10": 0.34,
+        "ci95": 0.021,
+        "queries": 200,
+        "min_results": 10
+      }
+    }
+  },
+  "retract": {
+    "22 descendants": {
+      "dry_run_ms": 6.4,
+      "retract_ms": 5.1,
+      "by_kind": {
+        "source": 1,
+        "chunk": 10,
+        "embedding": 10,
+        "answer": 1
+      }
+    },
+    "211 descendants": {
+      "dry_run_ms": 14.9,
+      "retract_ms": 14.8,
+      "by_kind": {
+        "source": 1,
+        "chunk": 100,
+        "embedding": 100,
+        "answer": 10
+      }
+    },
+    "2101 descendants": {
+      "dry_run_ms": 94.8,
+      "retract_ms": 117.4,
+      "by_kind": {
+        "source": 1,
+        "chunk": 1000,
+        "embedding": 1000,
+        "answer": 100
+      }
+    }
+  }
+}

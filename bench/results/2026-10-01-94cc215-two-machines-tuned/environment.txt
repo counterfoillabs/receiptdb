@@ -1,0 +1,39 @@
+pass: tuned
+commit: 94cc2150299c8ed08b1ff69e045267b42354443d
+uncommitted changes: 0 files
+date: 2026-10-01T10:10:44Z
+topology: two machines; Postgres at 10.0.0.3, benchmarks and API on receiptdb-bench-app
+round trip to the database machine: rtt min/avg/max/mdev = 0.266/0.471/1.323/0.246 ms
+--- database machine
+CPU(s):                                  8
+Model name:                              AMD EPYC-Milan Processor
+               total        used        free      shared  buff/cache   available
+Mem:              30           8          19           0           2          21
+5.15.0-190-generic
+--- this machine
+CPU(s):                                  8
+Model name:                              AMD EPYC-Milan Processor
+Thread(s) per core:                      2
+               total        used        free      shared  buff/cache   available
+Mem:              30           0          19           0          10          29
+5.15.0-190-generic
+Ubuntu 22.04.5 LTS
+PostgreSQL 17.11 (Debian 17.11-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+pgvector 0.8.6
+checkpoint_timeout = 900 s
+effective_cache_size = 3145728 8kB
+effective_io_concurrency = 200
+fsync = on
+huge_pages = try
+jit = off
+maintenance_work_mem = 2097152 kB
+max_parallel_maintenance_workers = 4
+max_parallel_workers_per_gather = 4
+max_wal_size = 8192 MB
+random_page_cost = 1.1
+shared_buffers = 1048576 8kB
+synchronous_commit = on
+wal_buffers = 8192 8kB
+wal_compression = lz4
+work_mem = 32768 kB
+database machine: vm.nr_hugepages=4400 vm.dirty_bytes=1073741824

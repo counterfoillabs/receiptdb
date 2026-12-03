@@ -1,0 +1,9 @@
+apiVersion: v2
+name: receiptdb
+description: ReceiptDB, provenance-native storage for AI-derived data (the HTTP API; bring your own PostgreSQL with pgvector)
+type: application
+sources:
+  - https://github.com/counterfoillabs/receiptdb
+# The chart's own version, and the ReceiptDB release it deploys (each release sets both, in step).
+version: 1.0.0-rc.1
+appVersion: "1.0.0-rc.1"

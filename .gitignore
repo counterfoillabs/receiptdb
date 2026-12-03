@@ -1,0 +1,37 @@
+.venv*/
+.venv
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.env
+bench/.cache/
+.ts-server.pid
+
+# build output
+dist/
+
+# written by `make demo`, and the throwaway master key `make demo-ui` makes when RECEIPTDB_MASTER_KEY is unset
+demo-audit.jsonl
+.demo-master-key
+.coverage
+bench/runs/
+COMMIT
+.shipped
+.claude/worktrees/
+bench/results-*.json
+# pinned release code for the upgrade tests where there's no history (scripts/release-archives.sh)
+tests/releases/
+# what the SIEM contract tests' collector accepted (docker-compose.yml, tests/test_siem.py)
+.collector/
+.cache/
+.coverage.*
+coverage.json
+htmlcov/
+jane-erasure.json
+examples/demo/receipt-mina-1.json
+examples/demo/rosa-erasure.json
+examples/demo/rosa-erasure-2.json
+examples/every_copy/jane-erasure.json
+receipt-mina-1.json
+rosa-erasure.json
+rosa-erasure-2.json

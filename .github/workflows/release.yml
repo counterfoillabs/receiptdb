@@ -1,0 +1,276 @@
+# Community release: push a tag vX.Y.Z (or vX.Y.Z-rc.N, a candidate: a pre-release, no :X.Y tag, npm `next`). Publishes, for that version:
+#   - the multi-arch (amd64 + arm64) image ghcr.io/<owner>/receiptdb:X.Y.Z and :X.Y (public), with SBOM and provenance, signed by digest (Sigstore keyless)
+#   - receiptdb to PyPI (trusted publishing: no password stored in GitHub)
+#   - @receiptdb/client to npm (trusted publishing, once the package's trusted publisher is set: vars.NPM_TRUSTED_PUBLISHING)
+#   - the Helm chart, oci://ghcr.io/<owner>/charts/receiptdb at X.Y.Z (public, beside the image; M6-35)
+#   - a GitHub release with the wheel, sdist, npm tarball and chart, notes from CHANGELOG.md
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+# Read-only unless a job says otherwise (GB-21): each job that publishes declares what it publishes with, and
+# `verify` and `test`, which run the repository's code and its dev dependencies, can push nothing.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    permissions: { contents: read }
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      minor: ${{ steps.v.outputs.minor }}
+      candidate: ${{ steps.v.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }  # no token left in .git/config for the code that runs after
+      - id: v
+        name: Tag, code, TypeScript, chart and CHANGELOG versions must agree
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          [[ $tag =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::not a release or candidate version: $tag"; exit 1; }
+          core=$(python3 -c "exec(open('receiptdb/_version.py').read()); print(__version__)")
+          ts=$(python3 -c "import json; print(json.load(open('clients/typescript/package.json'))['version'])")
+          [ "$tag" = "$core" ] && [ "$tag" = "$ts" ] || { echo "::error::version mismatch: tag=$tag core=$core ts=$ts"; exit 1; }
+          chart=deploy/helm/receiptdb/Chart.yaml  # the chart's own version and the release it deploys, both the tag
+          grep -qxF "version: $tag" "$chart" && grep -qxF "appVersion: \"$tag\"" "$chart" || { echo "::error::$chart: version and appVersion must both be $tag"; exit 1; }
+          grep -q "^## \[$tag\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no [$tag] section"; exit 1; }
+          base="${tag%%-*}"; echo "version=$tag" >> "$GITHUB_OUTPUT"; echo "minor=${base%.*}" >> "$GITHUB_OUTPUT"
+          # a release candidate (docs/releases.md) is a pre-release: no X.Y image tag, npm `next`, never GitHub's latest
+          if [[ $tag == *-rc.* ]]; then echo "candidate=true"; else echo "candidate=false"; fi >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, packages: read }   # packages: the gitleaks mirror's pull
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env: { POSTGRES_USER: receipt, POSTGRES_PASSWORD: receipt, POSTGRES_DB: receipt }
+        ports: ["54329:5432"]
+        options: --health-cmd "pg_isready -U receipt -d receipt" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }  # no token left in .git/config for the code that runs after
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - run: uv sync --frozen --extra dev --extra server --extra client --extra langchain --extra llamaindex --extra mcp --extra office
+      - name: Log in to ghcr.io  # the secret-scan tests' gitleaks from the mirror (scripts/ci_services.py image); Docker Hub's by digest if not
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin || echo "::warning::ghcr.io login failed: gitleaks from Docker Hub by digest"
+      - run: python -m pytest -q tests
+
+  image:
+    needs: [verify, test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write   # the push, and the signature beside it
+      id-token: write   # keyless signing: Fulcio certifies this workflow's identity for the signature; no key exists
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }  # no token left in .git/config for the code that runs after
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/receiptdb
+          tags: |
+            type=raw,value=${{ needs.verify.outputs.version }}
+            type=raw,value=${{ needs.verify.outputs.minor }},enable=${{ needs.verify.outputs.candidate != 'true' }}
+          labels: |
+            org.opencontainers.image.title=receiptdb
+            org.opencontainers.image.vendor=Counterfoil Labs
+            org.opencontainers.image.licenses=FSL-1.1-ALv2
+            org.opencontainers.image.documentation=https://github.com/counterfoillabs/receiptdb/tree/main/docs
+            org.opencontainers.image.description=Provenance-native storage for AI-derived data: receipts, label inheritance, cascading retraction and policy-filtered retrieval on PostgreSQL.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+        id: build
+      # Signed by the index's digest, never a tag (a tag can move); --recursive signs each platform's manifest too, and
+      # the SBOM and provenance are entries of the signed index. A failed sign or verify fails this job, so neither the
+      # packages nor the GitHub release that wait on it are published (docs/verifying-releases.md).
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the image by digest (keyless, logged in Sigstore's public transparency log)
+        env: { DIGEST: "${{ steps.build.outputs.digest }}" }
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the build gave no image digest: '$DIGEST'"; exit 1; }
+          owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')  # as metadata-action names it
+          cosign sign --yes --recursive "ghcr.io/$owner/receiptdb@$DIGEST"
+      - name: Verify the signature as a user does (this workflow's exact identity and GitHub's issuer)
+        env: { DIGEST: "${{ steps.build.outputs.digest }}", V: "${{ needs.verify.outputs.version }}" }
+        run: |
+          [[ $GITHUB_REF == refs/tags/v* ]] || { echo "::error::not a tag: $GITHUB_REF"; exit 1; }
+          issuer=https://token.actions.githubusercontent.com
+          identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF"
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/receiptdb"
+          # by digest, by the version tag (the docs' command) and by the docs' policy for any release of this major
+          cosign verify "$image@$DIGEST" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+          cosign verify "$image:$V" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+          repo_re="${GITHUB_REPOSITORY//./\\.}"
+          cosign verify "$image:$V" --certificate-oidc-issuer "$issuer" \
+            --certificate-identity-regexp "^https://github\\.com/$repo_re/\\.github/workflows/release\\.yml@refs/tags/v${V%%.*}\\."
+
+  python:
+    # after the image: a PyPI upload can't be taken back, so a failed image push stops the release before it, and a
+    # re-run publishes all of it (the image's and the chart's pushes are repeatable).
+    needs: [verify, test, image, chart]
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      contents: read    # the checkout
+      id-token: write   # PyPI trusted publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }  # no token left in .git/config for the code that runs after
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:  # the uv the Dockerfiles copy, its tarball checked; a .venv on PATH for the later steps; no cache to restore
+          version: "0.13.6"
+          checksum: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: false
+      - run: uv sync --frozen --only-group release && python -m build && twine check dist/*  # the tools from the lock
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: python, path: dist/ }
+
+  npm:
+    needs: [verify, test, image, chart]   # after the image and the chart, as PyPI's upload is: an npm version can't be published twice
+    runs-on: ubuntu-24.04
+    environment: npm   # limited to release tags, as `pypi` is; npm's trusted publisher names it
+    permissions:
+      contents: read
+      id-token: write   # npm trusted publishing (OIDC): no token stored in GitHub; provenance comes with it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }  # no token left in .git/config for the code that runs after
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: "24", registry-url: "https://registry.npmjs.org" }  # npm 11: trusted publishing
+      - name: npm new enough for trusted publishing (11.5.1)
+        run: |
+          printf '%s\n' 11.5.1 "$(npm --version)" | sort -V -C || { echo "::error::npm $(npm --version) predates trusted publishing (11.5.1)"; exit 1; }
+      - working-directory: clients/typescript
+        run: npm ci && npm run build && npm pack --pack-destination ../../dist
+      # npm sets a trusted publisher on an existing package only, so the first release is published by hand from its
+      # tarball on the GitHub release (the release checklist, npm); NPM_TRUSTED_PUBLISHING is set once the publisher is.
+      - name: Publish to npm
+        if: vars.NPM_TRUSTED_PUBLISHING == 'true'
+        working-directory: clients/typescript
+        env: { DIST_TAG: "${{ needs.verify.outputs.candidate == 'true' && 'next' || 'latest' }}" }
+        run: npm publish --access public --tag "$DIST_TAG"
+      - name: Not published to npm
+        if: vars.NPM_TRUSTED_PUBLISHING != 'true'
+        run: |
+          echo "::warning::@receiptdb/client not published (NPM_TRUSTED_PUBLISHING isn't 'true'): publish the tarball attached to the release by hand (the release checklist, npm)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: npm, path: dist/ }
+
+  chart:
+    needs: [verify, test, image]
+    runs-on: ubuntu-24.04
+    # The chart at the release's version (verify checked Chart.yaml), pushed to ghcr.io once the image it names is
+    # there, installable by `helm install receiptdb oci://ghcr.io/<owner>/charts/receiptdb --version X.Y.Z`. Helm is the
+    # kind job's, by hash. Signed by its OCI digest the image job's way (decision 116 (c)), verified as the job's last
+    # step, so the release never runs after a failed sign or verify.
+    permissions:
+      contents: read
+      packages: write   # the push, and the signature beside it
+      id-token: write   # keyless signing: Fulcio certifies this workflow's identity for the signature; no key exists
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }  # no token left in .git/config for the code that runs after
+      - run: dir=$(KIND_TOOLS=helm scripts/kind-tools.sh) && echo "$dir" >> "$GITHUB_PATH"  # a failed download or hash stops here
+      # cosign reads Docker's credentials for the signature's push, not `helm registry login`'s
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - name: Package and push the chart
+        id: push
+        env: { V: "${{ needs.verify.outputs.version }}", TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          helm lint deploy/helm/receiptdb
+          helm package deploy/helm/receiptdb --destination dist
+          [ -f "dist/receiptdb-$V.tgz" ] || { echo "::error::helm package made no dist/receiptdb-$V.tgz"; exit 1; }
+          helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"  # not a pipe: under pipefail an early exit is SIGPIPE (141)
+          out=$(helm push "dist/receiptdb-$V.tgz" "oci://ghcr.io/$owner/charts" 2>&1)
+          printf '%s\n' "$out"
+          digest=$(printf '%s\n' "$out" | sed -n 's/^Digest: //p')
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::helm push gave no chart digest: '$digest'"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          shown=$(helm show chart "oci://ghcr.io/$owner/charts/receiptdb" --version "$V")  # read whole: `| grep -q` closes early, SIGPIPE
+          grep -qxF "appVersion: $V" <<<"$shown" \
+            || { echo "::error::the pushed chart doesn't read back with appVersion $V"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: chart, path: dist/ }
+      # Signed by the chart's digest, never a tag (a tag can move); one manifest, so no --recursive (docs/ops/helm.md).
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the chart by digest (keyless, logged in Sigstore's public transparency log)
+        env: { DIGEST: "${{ steps.push.outputs.digest }}" }
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the push gave no chart digest: '$DIGEST'"; exit 1; }
+          owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          cosign sign --yes "ghcr.io/$owner/charts/receiptdb@$DIGEST"
+      - name: Verify the chart's signature as a user does (this workflow's exact identity and GitHub's issuer)
+        env: { DIGEST: "${{ steps.push.outputs.digest }}", V: "${{ needs.verify.outputs.version }}" }
+        run: |
+          [[ $GITHUB_REF == refs/tags/v* ]] || { echo "::error::not a tag: $GITHUB_REF"; exit 1; }
+          issuer=https://token.actions.githubusercontent.com
+          identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF"
+          chart="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/charts/receiptdb"
+          cosign verify "$chart@$DIGEST" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+          cosign verify "$chart:$V" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+
+  release:
+    needs: [verify, image, python, npm, chart]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # gh release create; nothing else
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }  # no token left in .git/config for the code that runs after
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: dist, merge-multiple: true }
+      - name: Release notes from CHANGELOG.md
+        run: |
+          v="${{ needs.verify.outputs.version }}"
+          awk -v v="$v" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          printf '\n### Install\n```bash\npip install "receiptdb==%s"\ndocker pull ghcr.io/%s/receiptdb:%s\nhelm install receiptdb oci://ghcr.io/%s/charts/receiptdb --version %s\n```\n' "$v" "$owner" "$v" "$owner" "$v" >> notes.md
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          v="${{ needs.verify.outputs.version }}"
+          pre=$({ [ "${v%%.*}" = "0" ] || [ "${{ needs.verify.outputs.candidate }}" = true ]; } && echo "--prerelease" || true)
+          chart="dist/receiptdb-$v.tgz"  # the Helm chart, labelled apart from the sdist (receiptdb-$v.tar.gz)
+          files=(); for f in dist/*; do [ "$f" = "$chart" ] || files+=("$f"); done
+          gh release create "v$v" "${files[@]}" "$chart#Helm chart (receiptdb-$v.tgz)" --title "ReceiptDB $v" --notes-file notes.md $pre

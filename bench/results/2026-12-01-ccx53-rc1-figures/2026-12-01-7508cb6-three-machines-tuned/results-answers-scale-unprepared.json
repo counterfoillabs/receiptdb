@@ -1,0 +1,34 @@
+{
+  "corpus": {
+    "answers": 1000000,
+    "passages": 10000,
+    "sources": 1000,
+    "inputs_per_answer": 2,
+    "records": 1011000,
+    "table_bytes": 2741919744,
+    "checkpoint": true,
+    "load_s": 104.0,
+    "how": "COPY of records and edges, then VACUUM ANALYZE"
+  },
+  "prepared": false,
+  "export": {
+    "seconds": 94.18,
+    "receipts": 1000000,
+    "bytes": 1386908009,
+    "per_second": 10618
+  },
+  "environment": {
+    "free_gb": 576.0,
+    "reaped": [],
+    "postgres": "17.11 (Debian 17.11-1.pgdg12+2)",
+    "pgvector": "0.8.7",
+    "cpus": 32,
+    "platform": "Linux-5.15.0-204-generic-x86_64-with-glibc2.35",
+    "python": "3.12.16",
+    "jit": "off",
+    "max_parallel_workers_per_gather": "4",
+    "shared_buffers": "1048576",
+    "synchronous_commit": "on",
+    "work_mem": "32768"
+  }
+}

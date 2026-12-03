@@ -1,0 +1,14 @@
+.venv
+.env
+**/__pycache__
+**/node_modules
+clients/typescript/dist
+bench/.cache
+bench/results-*.json
+examples
+research
+docs
+tests
+ee/tests
+ee/tools
+.git

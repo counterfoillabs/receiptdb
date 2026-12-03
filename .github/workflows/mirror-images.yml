@@ -1,0 +1,36 @@
+name: Mirror CI images
+
+# The third-party images CI's python legs and scanners run, copied by digest to ghcr.io/<owner>/ci-mirror/ (.github/service-images.txt,
+# scripts/ci_services.py): the legs pull them from there, not from Docker Hub, docker.elastic.co and the other
+# registries, whose pulls took 21-24 minutes of a shard's 45 on 2026-11-05 and refused one on 2026-11-04. A copy keeps
+# the upstream's digest; an image already there is left. On a push that changes the list (a branch's too, so a pull
+# request's new image is there for its CI run; push the branch before opening the pull request), weekly so a package
+# removed by hand comes back, and by hand.
+on:
+  push:
+    paths: [".github/service-images.txt", ".github/workflows/mirror-images.yml", "scripts/ci_services.py"]
+  schedule:
+    - cron: "41 3 * * 1"  # weekly (Mondays): a fresh mirror before that night's ci.yml run
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write  # the mirror's packages, this repository's
+
+jobs:
+  mirror:
+    concurrency: { group: "mirror-images", cancel-in-progress: false }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: crane  # go-containerregistry's copy keeps a digest; its release tarball, checked by SHA-256
+        run: |
+          curl -fsSLo /tmp/gcr.tar.gz https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
+          echo "0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0  /tmp/gcr.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/gcr.tar.gz -C /usr/local/bin crane
+      - name: Log in to ghcr.io
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Copy each listed image by digest
+        run: python3 scripts/ci_services.py mirror  # the runner's Python, the standard library only

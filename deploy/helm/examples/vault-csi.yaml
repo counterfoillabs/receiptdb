@@ -1,0 +1,43 @@
+# Secrets from HashiCorp Vault through the Secrets Store CSI driver and Vault's CSI provider
+# (docs/ops/security.md, "Secrets from Vault").
+#   kubectl apply -f deploy/helm/examples/vault-csi-secretproviderclass.yaml
+#   helm install receiptdb oci://ghcr.io/counterfoillabs/charts/receiptdb --version <version> -f vault-csi.yaml
+#
+# The driver mounts one file per object of the SecretProviderClass `receiptdb-vault`; with the driver's rotation on
+# (`enableSecretRotation`), a DSN changed in KV reaches its file and the server's next new connection (passwords
+# Vault's database engine rotates need the Agent's template: vault-agent.yaml). The
+# master key's ciphertext comes the same way; the one Transit call at start logs in with the pod's service account
+# (RECEIPTDB_VAULT_AUTH=kubernetes; the role and its policy as in vault-agent.yaml). Every pod of the chart (the API,
+# the index Job, the CronJobs) mounts the volume and logs in the same way, so the Jobs need nothing of their own.
+
+existingSecret: ""
+requireSubjectSecret: false   # crypto-shredding derives the subject secret from the master key
+
+serviceAccount:
+  create: true
+  name: receiptdb
+  automountToken: true   # the Transit login (RECEIPTDB_VAULT_AUTH=kubernetes) reads the account's token
+
+extraVolumes:
+  - name: vault-secrets
+    csi:
+      driver: secrets-store.csi.k8s.io
+      readOnly: true
+      volumeAttributes: {secretProviderClass: receiptdb-vault}
+extraVolumeMounts:
+  - {name: vault-secrets, mountPath: /mnt/secrets, readOnly: true}
+
+env:
+  RECEIPTDB_SCHEMA: receipt
+  RECEIPTDB_DSN_FILE: /mnt/secrets/dsn
+  RECEIPTDB_API_KEY_FILE: /mnt/secrets/api-key
+  # While the API key is rotated (docs/ops/security.md, "Rotating the API key"): the old key as api_key_previous in KV,
+  # the object commented in vault-csi-secretproviderclass.yaml, and when it stops being accepted (not a secret):
+  # RECEIPTDB_API_KEY_PREVIOUS_FILE: /mnt/secrets/api-key-previous
+  # RECEIPTDB_API_KEY_PREVIOUS_UNTIL: "2026-11-04T12:00:00Z"
+  RECEIPTDB_LICENSE_FILE: /mnt/secrets/license
+  RECEIPTDB_MASTER_KEY_VAULT_CIPHERTEXT_FILE: /mnt/secrets/master-key-ciphertext
+  RECEIPTDB_MASTER_KEY_VAULT_KEY: receiptdb
+  RECEIPTDB_VAULT_AUTH: kubernetes
+  RECEIPTDB_VAULT_ROLE: receiptdb
+  VAULT_ADDR: https://vault.vault.svc:8200

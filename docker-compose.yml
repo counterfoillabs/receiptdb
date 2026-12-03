@@ -1,0 +1,256 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17@sha256:7d0a41464797aeb9862dfdc0bbf1526b82cfd324cdd8036df19e3545f4a9ccb8
+    environment:
+      POSTGRES_USER: receipt
+      POSTGRES_PASSWORD: receipt
+      POSTGRES_DB: receipt
+    ports:
+      - "127.0.0.1:54329:5432"
+    # Parallel HNSW index builds use dynamic shared memory; Docker's default /dev/shm is only 64 MB.
+    shm_size: 2gb
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U receipt -d receipt"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  # PgBouncer in both modes, for the pooler tests (tests/test_pooling.py, ee/tests/test_pooler_isolation.py):
+  # transaction mode on 54330, session mode on 54331. `make test` points the tests at them.
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.24.1-p1@sha256:3db3d7223e93af52b4116f642951a1a5fa44702a88c2a59cf7562cac19320c9e
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_USER: receipt
+      DB_PASSWORD: receipt
+      DB_NAME: receipt
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      DEFAULT_POOL_SIZE: "4"      # small on purpose: requests share and switch backends
+      MAX_PREPARED_STATEMENTS: "200"  # prepared statements tracked across backends (RECEIPTDB_POOLER_PREPARED, M6-34 (b))
+      MAX_CLIENT_CONN: "200"
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits
+    ports:
+      - "127.0.0.1:54330:5432"
+  pgbouncer-session:
+    image: edoburu/pgbouncer:v1.24.1-p1@sha256:3db3d7223e93af52b4116f642951a1a5fa44702a88c2a59cf7562cac19320c9e
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_USER: receipt
+      DB_PASSWORD: receipt
+      DB_NAME: receipt
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: session
+      MAX_CLIENT_CONN: "200"
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits
+    ports:
+      - "127.0.0.1:54331:5432"
+
+  # HashiCorp Vault for the Vault tests (ee/tests/test_vault.py, ADR-0029): a dev-mode Vault (root token `root`,
+  # in memory, never sealed) on 54382, and one not in dev mode on 54383 that the tests initialise and never unseal.
+  # Vault reaches Postgres as postgres:5432 for its database engine. `make test` points the tests at both.
+  vault:
+    image: hashicorp/vault:2.1.1@sha256:47f14a6acb98f48d798a07df7c83f23a6e636e1cf724c5f8ff165cb32667a1e2
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: root
+      VAULT_ADDR: http://127.0.0.1:8200   # for the health check's `vault status`
+    ports:
+      - "127.0.0.1:54382:8200"
+    healthcheck:  # dev mode has none of its own
+      test: ["CMD", "vault", "status"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+  vault-sealed:
+    image: hashicorp/vault:2.1.1@sha256:47f14a6acb98f48d798a07df7c83f23a6e636e1cf724c5f8ff165cb32667a1e2
+    command: server
+    environment:
+      VAULT_LOCAL_CONFIG: '{"storage": {"inmem": {}}, "listener": {"tcp": {"address": "0.0.0.0:8200", "tls_disable": true}}, "disable_mlock": true}'
+    ports:
+      - "127.0.0.1:54383:8200"
+
+  # The OpenTelemetry Collector for the SIEM export's contract tests (tests/test_siem.py, roadmap M3-22): Splunk HEC on
+  # 54388, OTLP/HTTP on 54318, RFC 5424 syslog over TCP on 54514; what each receiver accepts lands in .collector/.
+  collector:
+    image: otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1
+    user: "0:0"   # writes to the bind mount
+    volumes:
+      - ./tests/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - ./.collector:/out
+    ports:
+      - "127.0.0.1:54388:8088"
+      - "127.0.0.1:54318:4318"
+      - "127.0.0.1:54514:6514"
+
+  # Arize Phoenix for the answer-span contract tests (tests/test_answer_spans.py, roadmap M3-07): OTLP over HTTP and
+  # its REST API on 54606, authentication on, the admin secret standing in for an API key; SQLite, in the container.
+  phoenix:
+    image: arizephoenix/phoenix:version-20.19.0@sha256:d240d8d4e364ee3483ed2de41ec12b760cc90bb0d4c6e2f190388772aba6fe1f
+    environment:
+      PHOENIX_ENABLE_AUTH: "true"
+      PHOENIX_SECRET: receiptdb-test-phoenix-secret-0123456789
+      PHOENIX_ADMIN_SECRET: receiptdb-test-phoenix-admin-0123456789
+    ports:
+      - "127.0.0.1:54606:6006"
+
+  # Marquez for the OpenLineage contract tests (tests/test_openlineage.py, roadmap M3-08): its API on 54500, search off
+  # (no OpenSearch), its own Postgres. The image is amd64 only: emulated on an ARM machine, it takes a minute to start.
+  marquez-db:
+    image: postgres:17-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
+    environment:
+      POSTGRES_USER: marquez
+      POSTGRES_PASSWORD: marquez
+      POSTGRES_DB: marquez
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U marquez -d marquez"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  marquez:
+    image: marquezproject/marquez:0.50.0@sha256:6d8a2c2cdb28a4f6d13f9ca6f8cc055d8312c4dee204ebeb848efdd76e6ab30e
+    platform: linux/amd64
+    depends_on:
+      marquez-db:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: marquez-db
+      SEARCH_ENABLED: "false"
+    ports:
+      - "127.0.0.1:54500:5000"
+
+  # The authorization engines of the engine tests (ee/tests/test_authz.py, ADR-0025, roadmap M3-10), in memory: SpiceDB's
+  # HTTP API on 54443 (preshared key `receipt`), OpenFGA's on 54480 (no authentication; each test makes its own store).
+  spicedb:
+    image: authzed/spicedb:v1.56.2@sha256:aa96009a0477f8a759149823407d47ad16d1a74390bae3102b3b0b7143502764
+    command: ["serve", "--grpc-preshared-key", "receipt", "--datastore-engine", "memory", "--http-enabled"]
+    ports:
+      - "127.0.0.1:54443:8443"
+    healthcheck:
+      test: ["CMD", "grpc_health_probe", "-addr=:50051"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+  openfga:
+    image: openfga/openfga:v1.21.0@sha256:2113c664a486b5da8d7a2cdab479e0d4e30639c80fd2c000540f645c1dbc1e55
+    command: ["run"]
+    ports:
+      - "127.0.0.1:54480:8080"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=:8081"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  # The object stores of the object storage connector's tests (ee/tests/test_object_store.py, roadmap M4-05), in memory or
+  # on the container's disk; each test makes its own bucket, container and queue. MinIO's S3 API on 54900 (MinIO no longer
+  # publishes images: Chainguard's build of its source, pinned by digest); ElasticMQ, an SQS, on 54932 (MinIO's events
+  # reach it through the test); fake-gcs-server's JSON API on 54943; Azurite's blob and queue services on 54910 and 54911.
+  minio:
+    image: cgr.dev/chainguard/minio@sha256:59667194421209c2c1eacbe761e24787e047985c5dfa96b15da9b59fe9b55cd0
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: receipt
+      MINIO_ROOT_PASSWORD: receipt-secret
+    ports:
+      - "127.0.0.1:54900:9000"
+  elasticmq:
+    image: softwaremill/elasticmq-native:1.6.14@sha256:cb9bd988654e26866773d9c4819cec3b8b1a630cc0fb5854fc9f129a667655d5
+    ports:
+      - "127.0.0.1:54932:9324"
+  fake-gcs:
+    image: fsouza/fake-gcs-server:1.52.3@sha256:666f86b873120818b10a5e68d99401422fcf8b00c1f27fe89599c35236f48b4c
+    command: ["-scheme", "http", "-port", "4443", "-public-host", "127.0.0.1:54943"]
+    ports:
+      - "127.0.0.1:54943:4443"
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:3.35.0@sha256:647c63a91102a9d8e8000aab803436e1fc85fbb285e7ce830a82ee5d6661cf37
+    command: ["azurite", "--blobHost", "0.0.0.0", "--queueHost", "0.0.0.0", "--skipApiVersionCheck", "--loose"]
+    ports:
+      - "127.0.0.1:54910:10000"
+      - "127.0.0.1:54911:10001"
+
+  # The vector stores of the importers' round-trip tests (tests/test_importers.py, roadmap M3-16 and M4-17), in memory or on the
+  # container's disk: Qdrant's HTTP API on 54633, Weaviate's on 54680 (anonymous access), and Pinecone Local's emulated
+  # serverless index on 54640 (dimension 8, cosine; an amd64 image, emulated on Apple silicon). Each test makes its own
+  # collection or namespace.
+  qdrant:
+    image: qdrant/qdrant:v1.19.1@sha256:12364fe851b9f17356fc88189fc06d1b521262e04659ec7345975b00c9246a10
+    ports:
+      - "127.0.0.1:54633:6333"
+  weaviate:
+    image: cr.weaviate.io/semitechnologies/weaviate:1.39.8@sha256:f6f4a5961f99e8718a02c822ca6a0d65ed3f9c567734419a7b2144933014f13a
+    environment:
+      AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "true"
+      PERSISTENCE_DATA_PATH: /var/lib/weaviate
+      DEFAULT_VECTORIZER_MODULE: none
+      CLUSTER_HOSTNAME: node1
+    ports:
+      - "127.0.0.1:54680:8080"
+  pinecone:
+    image: ghcr.io/pinecone-io/pinecone-index:v1.0.0.rc0@sha256:d60708292452e1e1d0740da86f653706a73b3682f302e1f0c18908f59e7ec7e0
+    platform: linux/amd64
+    environment:
+      PORT: "5081"
+      INDEX_TYPE: serverless
+      VECTOR_TYPE: dense
+      DIMENSION: "8"
+      METRIC: cosine
+    ports:
+      - "127.0.0.1:54640:5081"
+  # Elasticsearch on 54920, OpenSearch on 54921 and Chroma on 54922 (M4-17): security off, a small heap each, the disk
+  # thresholds off (a laptop's or a runner's full disk would leave a new index's shards unassigned), Elasticsearch's
+  # machine learning and stack templates off (they slow its start and the tests don't use them).
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.5@sha256:13b4a40bb095774f5fda635e45fd5677cc6a26565e42b24997b0c72b88e75984
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      xpack.ml.enabled: "false"
+      stack.templates.enabled: "false"
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+      ES_JAVA_OPTS: -Xms384m -Xmx384m
+    ports:
+      - "127.0.0.1:54920:9200"
+  opensearch:
+    image: opensearchproject/opensearch:3.9.0@sha256:3b55f6b6249cfdb92b52ee59adc8a266203ba9ef9f5d82544fad6f1af2f3609e
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+      OPENSEARCH_JAVA_OPTS: -Xms384m -Xmx384m
+    ports:
+      - "127.0.0.1:54921:9200"
+  chroma:
+    image: chromadb/chroma:1.5.9@sha256:1e0b73a187a28757c572acba508c46f48c9e8b0acaf5c20e6d95cdedce1acdf6
+    ports:
+      - "127.0.0.1:54922:8000"
+
+  # HTTP API. `docker compose --profile api up` starts it with Postgres; set RECEIPTDB_API_KEY in .env.
+  api:
+    profiles: ["api"]
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      RECEIPTDB_DSN: postgresql://receipt:receipt@postgres:5432/receipt
+      RECEIPTDB_API_KEY: ${RECEIPTDB_API_KEY:-}
+      RECEIPTDB_SCAN: ${RECEIPTDB_SCAN:-heuristics}
+      # Development only: published on this machine's loopback, so a missing key is waived.
+      # For anything shared, use deploy/quickstart (which requires a key) or set RECEIPTDB_API_KEY.
+      RECEIPTDB_ALLOW_UNAUTHENTICATED: ${RECEIPTDB_ALLOW_UNAUTHENTICATED:-1}
+    ports:
+      - "127.0.0.1:8321:8321"
+
+volumes:
+  pgdata:

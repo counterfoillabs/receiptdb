@@ -1,0 +1,14 @@
+{
+  "events": 5000000,
+  "deleted": 1000000,
+  "batch": 50000,
+  "batches": 20,
+  "load_s": 55.8,
+  "delete_s": 12.82,
+  "worst_batch_s": 0.702,
+  "vacuum_s": 0.27,
+  "feed_page_after_delete_s": 0.09,
+  "bytes_before": 1827274752,
+  "bytes_after_delete": 1827274752,
+  "bytes_after_vacuum": 1827323904
+}
