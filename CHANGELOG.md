@@ -49,6 +49,8 @@ Community edition. This candidate is the Community edition's, for evaluation: En
 - Both images on a Debian base with apt 3.0.4 (CVE-2026-109518).
 - Both images take Debian's security updates when they are built, so `zlib1g` (CVE-2026-85091) and `libzstd1`
   (CVE-2026-124851) ship at their fixed versions.
+- The TypeScript client trims a `baseUrl`'s trailing slashes without a regular expression that slowed on a long run
+  of them, and the SIEM's TLS connection states TLS 1.2 as its minimum (the default already).
 
 ### Added
 

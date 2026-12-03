@@ -136,7 +136,7 @@ def test_the_dockerfiles_install_from_the_lock_only(path):
     assert not re.search(r"\buv\b", final), final
     assert "COPY --from=build /app/.venv /app/.venv" in final and "USER receipt" in final
     # the base's own pip removed, as root, before the user switch: no pip anywhere in the image (ET-2)
-    assert re.search(r"^RUN (?:\S+=\S+ )*python -m pip uninstall -y", final, re.M), final
+    assert re.search(r"^RUN (?:[^\s=]+=\S+ )*python -m pip uninstall -y", final, re.M), final
     assert final.index("pip uninstall") < final.index("USER receipt")
     assert 'CMD ["receipt", "serve", "--host", "0.0.0.0", "--port", "8321"]' in final
     extras, ee = chk.dockerfile_install(path)

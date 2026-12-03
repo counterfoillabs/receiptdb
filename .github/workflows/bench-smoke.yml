@@ -9,6 +9,9 @@ on:
     - cron: "17 3 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read  # every job's default: least privilege; a job that needs more says so (CodeQL, 2026-12-03)
+
 jobs:
   smoke:
     runs-on: ubuntu-24.04

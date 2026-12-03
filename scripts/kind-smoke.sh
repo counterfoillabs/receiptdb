@@ -18,6 +18,11 @@ export PATH=$bin:$PATH
 source scripts/kind-tools.sh --env  # KIND_NODE_IMAGE
 
 base=$(git rev-parse --verify "${1:-HEAD^}^{commit}" 2>/dev/null || true)
+if [ -z "$base" ] && [ "${1:-HEAD^}" = "HEAD^" ] && [ "$(git rev-parse --is-shallow-repository)" = false ] \
+   && [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 1 ]; then
+  base=$(git rev-parse HEAD)  # a repository's first commit (the public repository's first export, GJ-3): nothing to upgrade from
+  echo "kind-smoke: HEAD is a root commit; installing it and upgrading to itself"
+fi
 if [ -z "$base" ]; then git fetch -q --depth 1 origin "${1:?the base commit}"; base=$(git rev-parse --verify "$1^{commit}"); fi
 head=$(git rev-parse HEAD)
 cluster=${KIND_CLUSTER:-receiptdb-smoke-$$}

@@ -46,7 +46,7 @@ def run_lock():
         yield
         return
     RUNS.mkdir(parents=True, exist_ok=True)
-    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o644)
+    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o600)  # it holds the PID and the command line
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:

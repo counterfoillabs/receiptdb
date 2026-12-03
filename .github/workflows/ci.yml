@@ -18,6 +18,9 @@ on:
 # A new push supersedes older runs of the same job on the branch (saves Actions minutes). The concurrency is per job, not
 # per workflow, so a push that skips the jobs (below) doesn't cancel the run that is testing the branch's code.
 
+permissions:
+  contents: read  # every job's default: least privilege; a job that needs more says so (CodeQL, 2026-12-03)
+
 jobs:
   changes:
     # `paths-ignore` above compares a pull request's whole diff, so a push of only the README to a branch

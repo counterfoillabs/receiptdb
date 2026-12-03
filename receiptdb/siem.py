@@ -275,7 +275,12 @@ class SyslogSink(Sink):
                         return 413, f"a message of {len(m)} bytes is longer than a UDP datagram here"
             return 200, ""
         with socket.create_connection((self.host, self.port), timeout=self.timeout) as raw:
-            s = ssl.create_default_context().wrap_socket(raw, server_hostname=self.host) if self.scheme == "tls" else raw
+            if self.scheme == "tls":
+                ctx = ssl.create_default_context()
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_2  # the default already, stated: never an older protocol
+                s = ctx.wrap_socket(raw, server_hostname=self.host)
+            else:
+                s = raw
             try:
                 s.sendall(b"".join(str(len(m)).encode() + b" " + m for m in messages))
             finally:

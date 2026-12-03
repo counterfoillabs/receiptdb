@@ -480,7 +480,9 @@ export class ReceiptClient {
   private readonly tenant?: string;
 
   constructor(opts: ClientOptions) {
-    this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
+    let base = opts.baseUrl;
+    while (base.endsWith("/")) base = base.slice(0, -1);  // no regex: /\/+$/ is quadratic on a long run of slashes
+    this.baseUrl = base;
     this.apiKey = opts.apiKey;
     this.fetchImpl = opts.fetch ?? fetch;
     this.timeoutMs = opts.timeoutMs ?? 30_000;
