@@ -60,7 +60,10 @@ def trees(tmp_path):
      "not-in-ci"),
     ("tests/hunt/test_gate4_adapters.py::test_s", "could not import 'semantic_kernel': x", {}, None),
     ("tests/test_scanners.py::test_prompt_guard_segments_with_a_real_tokenizer_and_model",
-     "the tiny test model isn't reachable", {}, "external"),
+     "the tiny test model isn't reachable: not cached, and x", {}, "external"),
+    ("tests/test_scanners.py::test_other", "the tiny test model isn't reachable: x", {}, None),  # its test alone
+    ("tests/test_scanners.py::test_prompt_guard_segments_with_a_real_tokenizer_and_model",
+     "the tiny test model isn't reachable", {}, None),                                 # with its why, always
     # each dynamic prefix only for its own test
     ("tests/test_pii.py::test_the_corpus_with_the_real_model", "the spaCy model en_core_web_lg isn't installed: x", {},
      "not-in-ci"),

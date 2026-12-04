@@ -84,9 +84,9 @@ def breadths(monkeypatch):
     seen = []
     orig = Ledger._ann_rows
 
-    def spy(self, statement, params, ef):
+    def spy(self, statement, params, ef, **kw):
         seen.append(ef)
-        return orig(self, statement, params, ef)
+        return orig(self, statement, params, ef, **kw)
     monkeypatch.setattr(Ledger, "_ann_rows", spy)
     return seen
 
@@ -475,3 +475,66 @@ def test_both_search_switches_are_on_by_default(monkeypatch):
         cached.cache_clear()
         assert cached() is False, name
         cached.cache_clear()
+
+
+@pytest.fixture
+def switches_off(monkeypatch):
+    """Both search switches off, as on the levers-off leg, whatever this leg says: `_with_settings` then sends an
+    unprepared statement on an idle autocommit connection as one simple-query message (the filter-first search)."""
+    switch(monkeypatch, False)
+    monkeypatch.setenv("RECEIPTDB_SEARCH_GENERIC_PLAN", "off")
+    ledger_mod._generic_plan.cache_clear()
+    yield
+    ledger_mod._generic_plan.cache_clear()
+    ledger_mod._fewer_messages.cache_clear()
+    ledger_mod._forget_search_cfg()
+
+
+def exact(led, statement, params=None):
+    """`statement`'s rows under the filter-first search's settings (jit off), unprepared, as `_filter_first` sends it."""
+    return led._with_settings(statement, params or {}, lambda generic: ledger_mod._EXACT_SETTINGS, {}, prepared=False)
+
+
+def _jit(conn):
+    return conn.execute("SELECT current_setting('jit') AS v").fetchone()["v"]
+
+
+def test_the_one_message_settings_reach_the_statement_and_end_with_it(led, switches_off):
+    """jit off inside the statement, bound parameters included, and back to the session's value after."""
+    before = _jit(led.conn)
+    assert before == "on"
+    [row] = exact(led, "SELECT current_setting('jit') AS jit, %(n)s::int AS n, %(s)s AS s", {"n": 7, "s": "it's; ok"})
+    assert row == {"jit": "off", "n": 7, "s": "it's; ok"}
+    assert _jit(led.conn) == before and led.conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+
+
+def test_a_failed_one_message_search_leaves_the_connection_idle(led, switches_off):
+    """An error in the statement ends the message's implicit transaction: the connection is idle and usable, the
+    settings gone with it."""
+    with pytest.raises(psycopg.errors.DivisionByZero):
+        exact(led, "SELECT 1 / 0")
+    assert led.conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+    assert _jit(led.conn) == "on" and exact(led, "SELECT 1 AS one") == [{"one": 1}]
+
+
+def test_the_one_message_search_is_one_round_trip(led, switches_off):
+    """The settings and the statement in one message: one wire round trip, where the block took four (BEGIN, the
+    settings, the statement, ROLLBACK)."""
+    relay = WireRelay(DSN, delay=0.05)
+    try:
+        wired = Ledger.connect(relay.dsn(), schema=SCHEMA)
+        try:
+            assert round(relay.measure(lambda: exact(wired, "SELECT current_setting('jit') AS jit"))) == 1
+        finally:
+            wired.close()
+    finally:
+        relay.close()
+
+
+def test_inside_a_callers_pipeline_the_settings_take_the_block(led, switches_off):
+    """In a pipeline every statement is sent extended, one command each, so the one message would be refused
+    ("cannot insert multiple commands into a prepared statement"): the block runs there, as before."""
+    with led.conn.pipeline():
+        [row] = exact(led, "SELECT current_setting('jit') AS jit")
+    assert row == {"jit": "off"}
+    assert _jit(led.conn) == "on" and led.conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE

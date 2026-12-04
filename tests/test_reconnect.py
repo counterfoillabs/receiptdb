@@ -27,7 +27,16 @@ class Proxy:
         self._lock = threading.Lock()
         self._socks: list[socket.socket] = []
         self._listener: socket.socket | None = None
+        self.stalled = False  # `stall()`: every byte held, in both directions, until `unstall()`
         self.up()
+
+    def stall(self) -> None:
+        """Connections stay open and new ones are taken, but nothing is answered: PgBouncer up with its PostgreSQL
+        down, which holds a statement for its query_wait_timeout (120 s) and drops a cancel."""
+        self.stalled = True
+
+    def unstall(self) -> None:
+        self.stalled = False
 
     def up(self) -> None:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -37,7 +46,7 @@ class Proxy:
         s.settimeout(0.05)
         self.port = s.getsockname()[1]
         self._listener = s
-        threading.Thread(target=self._accept, args=(s,), daemon=True).start()
+        threading.Thread(target=self._accept, args=(s,), daemon=True, name="proxy-accept").start()
 
     def down(self) -> None:
         listener, self._listener = self._listener, None
@@ -70,12 +79,13 @@ class Proxy:
             with self._lock:
                 self._socks += [client, server]
             for a, b in ((client, server), (server, client)):
-                threading.Thread(target=self._pump, args=(a, b), daemon=True).start()
+                threading.Thread(target=self._pump, args=(a, b), daemon=True, name="proxy-pump").start()
 
-    @staticmethod
-    def _pump(src: socket.socket, dst: socket.socket) -> None:
+    def _pump(self, src: socket.socket, dst: socket.socket) -> None:
         try:
             while data := src.recv(65536):
+                while self.stalled:
+                    time.sleep(0.01)
                 dst.sendall(data)
         except OSError:
             pass
@@ -348,3 +358,81 @@ def test_psycopg_pool_still_has_what_the_backoff_overrides():
     assert list(inspect.signature(ConnectionPool._resolve_conninfo).parameters) == ["self"]
     assert {"_lock", "_nconns", "_pool", "run_task"} <= set(dir(ConnectionPool(open=False)))
     assert {"INITIAL_DELAY", "DELAY_JITTER", "DELAY_BACKOFF", "update_delay", "time_to_give_up"} <= set(dir(AttemptWithBackoff))
+
+
+@pytest.mark.parametrize("idle", [False, True], ids=["polled", "idle"])
+def test_ready_and_status_answer_in_time_when_the_database_stops_answering(proxy, api, monkeypatch, idle):
+    """The connections stay up but nothing answers (PgBouncer with its PostgreSQL down, where a cancel is dropped and
+    the server's statement_timeout never starts): /ready answers 503 within its deadline (server.READY_DEADLINE) and
+    /v1/status within its own (STATUS_DEADLINE, from the checkout on: the scoped BEGIN of a connection used under a
+    second ago, which skips the checkout's ping, included), polled every 0.2 s or after an idle; no thread is left
+    waiting per probe, and once the database answers again /ready is 200."""
+    from receiptdb import server
+    c, app = api
+    monkeypatch.setattr(server, "STATUS_DEADLINE", 3.0)
+    assert c.get("/ready").status_code == 200 and c.get("/v1/status").status_code == 200
+
+    def ours():  # the server's threads, not the proxy's (two per connection it carries)
+        return sorted(t.name for t in threading.enumerate() if not t.name.startswith("proxy-"))
+    threads = ours()
+    if idle:
+        time.sleep(1.2)  # past pooling.POOL_CHECK_IDLE: the checkout pings
+    proxy.stall()
+    try:
+        end = time.monotonic() + 10
+        seen = set()
+        while time.monotonic() < end:
+            for path in ("/v1/status", "/ready"):
+                start = time.monotonic()
+                r = c.get(path)
+                took = time.monotonic() - start
+                assert r.status_code == 503 and took < 6.0, (path, r.status_code, took)
+                assert "unreachable" in r.json()["detail"]
+                seen.add(path)
+            time.sleep(0.2)
+        assert seen == {"/v1/status", "/ready"}
+        assert len(ours()) <= len(threads) + 2, (threads, ours())  # none left waiting per probe
+    finally:
+        proxy.unstall()
+    deadline = time.monotonic() + 30
+    while (r := c.get("/ready")).status_code != 200:
+        assert time.monotonic() < deadline, r.text
+        time.sleep(0.2)
+    assert c.get("/v1/status").status_code == 200
+
+
+def test_a_pool_starved_status_closes_no_connection(proxy, api, monkeypatch):
+    """Every pooled connection held elsewhere: /v1/status waits for one at most STATUS_DEADLINE (the pool's timeout,
+    capped), answers 503, and its deadline is armed only on a connection it holds, so none of the held ones (healthy,
+    busy elsewhere) is shut down; once they are back, status is 200 on them."""
+    from receiptdb import server
+    c, app = api
+    monkeypatch.setattr(server, "STATUS_DEADLINE", 1.0)
+    assert c.get("/v1/status").status_code == 200
+    pool = app.state.pool
+    held = [pool.getconn(timeout=10) for _ in range(pool.max_size)]
+    lost = pool.get_stats().get("connections_lost", 0)
+    try:
+        start = time.monotonic()
+        r = c.get("/v1/status")
+        took = time.monotonic() - start
+        assert r.status_code == 503 and took < 3.0, (r.status_code, took)
+        time.sleep(1.5)  # past the deadline: a timer armed by mistake would have fired by now
+        for conn in held:
+            assert not conn.closed and not conn.broken
+            assert conn.execute("SELECT 1 AS one").fetchone()["one"] == 1  # still answered: never shut down
+        # one comes back just before the deadline: the status that waited for it gets DEADLINE_FLOOR on it, not the
+        # few milliseconds left, so it answers instead of shutting a healthy connection down
+        real = Ledger.active_model
+        monkeypatch.setattr(Ledger, "active_model", lambda self: (time.sleep(0.3), real(self))[1])  # a slower status
+        timer = threading.Timer(0.9, pool.putconn, args=(held.pop(),))
+        timer.start()
+        r = c.get("/v1/status")
+        timer.join()
+        assert r.status_code == 200, r.text
+    finally:
+        for conn in held:
+            pool.putconn(conn)
+    assert pool.get_stats().get("connections_lost", 0) == lost
+    assert c.get("/v1/status").status_code == 200
+

@@ -1,5 +1,5 @@
 """The 0.7 milestone gate (2026-10-10): principal-construction probes over what 0.7 added in the core package. Each
-test either passes (a probe that held) or demonstrates a finding recorded in `internal/findings.md`, section BY; the
+test either passes (a probe that held) or demonstrates a finding recorded in the findings register, section BY; the
 docstring says which. RECEIPTDB_HUNT=1 to run."""
 
 import psycopg

@@ -278,7 +278,8 @@ jobs:
         run: |
           docker network create ci
           docker run -d --name postgres --network ci -p 54329:5432 --shm-size 1g -e POSTGRES_USER=receipt \
-            -e POSTGRES_PASSWORD=receipt -e POSTGRES_DB=receipt "${{ matrix.leg.image }}"
+            -e POSTGRES_PASSWORD=receipt -e POSTGRES_DB=receipt "${{ matrix.leg.image }}" \
+            -c max_prepared_transactions=10  # two-phase commit for GH-12's watermark test (tests/test_search_retired.py)
           bouncer() {  # PORT MODE [ENV...]
             docker run -d --name "pgbouncer-$2" --network ci -p "$1:5432" -e DB_HOST=postgres -e DB_USER=receipt \
               -e DB_PASSWORD=receipt -e DB_NAME=receipt -e AUTH_TYPE=scram-sha-256 -e "POOL_MODE=$2" "${@:3}" \
@@ -382,6 +383,15 @@ jobs:
           free() { [ -e /tmp/disk-freed ] || [ "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" -ge 20 ]; }
           for i in $(seq 1 600); do free && break; sleep 1; done; free || { df -h /; exit 1; }  # a slow runner says why
           df -h /
+      - name: The model a test loads  # the one model a test loads for real, into the Hugging Face cache before pytest (tests/models.py)
+        # On the shard that runs it only; up to three attempts of 90 s. A Hub out of reach is a warning, and the test
+        # skips saying why (tests/skips.py, that test alone); any other failure (a revision gone) fails the step. A
+        # download inside the test ran past its 120 s timeout on three legs of two runs (2026-12-04).
+        run: |
+          files="${{ runner.temp }}/shard-files.txt"  # or its first line says the collection failed: fetch anyway
+          if grep -qx tests/test_scanners.py "$files" || grep -q '^# the collection failed: every service group started' "$files"; then
+            python -m tests.models
+          fi
       - name: Test
         env:
           # line coverage of this checkout's files (M5-12; pyproject.toml's [tool.coverage]), the pytest process and
@@ -421,6 +431,12 @@ jobs:
           RECEIPTDB_CRASH_TESTS: "1"
           RECEIPTDB_DSN: postgresql://receipt:receipt@localhost:54329/receipt
         run: python -m pytest -q tests/test_crash.py
+      - name: pg_stat_statements' deallocations counted on a Postgres that preloads it (GH-6; starts a container)
+        # CI's Postgres doesn't preload the library: the test starts its own (the leg's image, already pulled) at max=100
+        if: matrix.leg.image == 'pgvector/pgvector:pg17' && matrix.leg.pooler == 'session' && matrix.shard == 2
+        env:
+          RECEIPTDB_STATEMENTS_TESTS: "1"
+        run: python -m pytest -q tests/test_statements.py -k real_preloaded
 
   fault-histories:
     # The fault harness (M5-46 piece 7, an RC1 gate; the design's D3), in both pooler modes: every lifecycle operation

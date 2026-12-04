@@ -9,7 +9,7 @@ import pytest
 
 from receiptdb import Ledger
 from tests.helpers import DIRECT_DSN, DSN, deliver, drain, settle, webhook
-from tests.runbooks.drill import Drill, address, threshold
+from tests.runbooks.drill import Drill, address, normalise, threshold
 from tests.test_webhooks import Receiver, retracts
 
 LABELS = {"trust": "verified", "license": "internal"}
@@ -124,6 +124,15 @@ def test_legal_holds(capsys):
     finally:
         led.close()
 
+
+
+@pytest.mark.parametrize("hid", ["7519550668156184", "abcdefabcdefabcd", "d1ace76d118d7196"])
+def test_a_hold_id_normalises_whatever_its_digits(hid):
+    """A hold's ID is 16 random hex digits: all decimal ones (1 in about 1,850) read as a number, `hold_<n>` against the
+    page's `hold_<id>`, and test_legal_holds failed on CI (2026-12-04); all letters stayed themselves."""
+    page = "hold_d1ace76d118d7196  'Doe v. Acme'  person:rae  1 record  (litigation hold)"
+    assert normalise(page.replace("d1ace76d118d7196", hid)) == normalise(page)
+    assert normalise(f"ret_{hid} 3") == "ret_<id> <n>"
 
 def test_dsr_deferred(capsys):
     schema = "receipt_test_drill_dsr_deferred"

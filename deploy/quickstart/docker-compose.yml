@@ -39,8 +39,8 @@ services:
       RECEIPTDB_API_KEY: ${RECEIPTDB_API_KEY:?run ./setup.sh first}
       RECEIPTDB_SCAN: ${RECEIPTDB_SCAN:-heuristics}
       RECEIPTDB_WORKERS: ${RECEIPTDB_WORKERS:-1}   # server processes, one per vCPU (docs/ops/scaling.md, "Sizing")
-      # Build the search index in the background once there's enough to search (production
-      # deployments usually run `receipt index build` as a setup step instead; docs/ops/scaling.md).
+      # Build the search index in the background once there's enough to search (the server's default too;
+      # `off` to run `receipt index build` at a time you choose instead; docs/ops/scaling.md).
       RECEIPTDB_AUTO_INDEX: ${RECEIPTDB_AUTO_INDEX:-on}
       # Your model and embedder (docs/configuration.md, "The model"): e.g. RECEIPTDB_MODEL=ollama:llama3.3
       # and RECEIPTDB_EMBED_MODEL=ollama:nomic-embed-text with RECEIPTDB_MODEL_BASE_URL=http://host.docker.internal:11434/v1.

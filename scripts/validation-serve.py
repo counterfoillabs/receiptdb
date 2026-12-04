@@ -1,4 +1,4 @@
-"""Serve ReceiptDB Enterprise for a live validation pass (M4-04, internal/validation/) under a throwaway licence key, as
+"""Serve ReceiptDB Enterprise for a live validation pass (M4-04) under a throwaway licence key, as
 `ee/tests` do: issuing a real licence needs the signing key, which a session never handles. Everything else is the
 server `receipt serve` runs (`create_app`, the Enterprise install, uvicorn), configured from the environment.
 

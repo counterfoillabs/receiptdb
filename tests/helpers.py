@@ -30,6 +30,19 @@ def new_incarnation(conn) -> None:
     conn.execute("SELECT setval('feed_floor', 0, false), setval('feed_start', 0, false)")
 
 
+def lose_events(conn, where: str, params: tuple = ()) -> None:
+    """The events a physical restore takes back, deleted as the restore leaves the feed: `feed_top` (migration 0037, the
+    highest position ever deleted, which a DELETE's trigger writes) as it was before, since a restore takes `settings`
+    back with `events`. `where` is the DELETE's condition. `conn` as `new_incarnation`'s."""
+    conn = getattr(conn, "conn", conn)
+    with conn.transaction():
+        top = conn.execute("SELECT value FROM settings WHERE key = 'feed_top'").fetchone()
+        conn.execute(f"DELETE FROM events WHERE {where}", params)
+        conn.execute("DELETE FROM settings WHERE key = 'feed_top'")
+        if top is not None:
+            conn.execute("INSERT INTO settings (key, value) VALUES ('feed_top', %s)", (top["value"],))
+
+
 def postgres_started(conn) -> None:
     """What a PostgreSQL start with the unlogged state kept does to a ledger's feed (a clean restart, or a copy of a
     cleanly stopped data directory put in place): the incarnation marker and `feed_floor` as they were, and `feed_start`
@@ -130,9 +143,11 @@ class RoundTrips:
     """Counts database round trips made through psycopg while `on`: cursor executes, COPY blocks and
     transaction begin/end (each a round trip), except that every execute inside one pipeline block counts
     as a single round trip (one Sync). Also records the SQL texts, to flag statements repeated per item. The server's
-    incarnation watch (M5-10) is a background read every few seconds, not a request's: its thread isn't counted."""
+    incarnation watch (M5-10) is a background read every few seconds, not a request's: its thread isn't counted, nor
+    the Enterprise chainer's (its pass, every second, on its own connection: GH-1), nor the metrics sampler's (GH-4 4a),
+    on its timer for two hours after a start."""
 
-    IGNORED_THREADS = ("incarnation-watch",)
+    IGNORED_THREADS = ("incarnation-watch", "audit-chainer", "receiptdb-metrics-sampler")
 
     def __init__(self):
         import collections

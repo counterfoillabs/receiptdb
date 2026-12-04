@@ -1,16 +1,22 @@
 """How long an upgrade takes at scale (roadmap M1-05): a ledger written and filled by an earlier release, then
 brought up to date by this code. Usage:
-    python -m bench.upgrade [--release 0.3.1] [--chunks 1000000] [--events 0]
+    python -m bench.upgrade [--release 0.3.1] [--chunks 1000000] [--events N]
 The release's own code (from git history, or pinned in tests/releases/ by scripts/release-archives.sh)
 creates the schema and bulk-loads the corpus in a subprocess, so the starting point is the real old
 schema; `--events` then adds that many events to its log (a bulk load writes almost none, and several migrations
-scan or index `events`). Then, timed separately:
+scan or index `events`; from 1M chunks it defaults to one event per ten chunks, so those migrations run with data, and
+to none below). Then, timed separately:
   migrations_s        `Ledger.init_schema()`: the baseline and every migration the schema hasn't seen
   steps               each of them on its own (each commits on its own, roadmap M4-12), from the migration log
-  waits               meanwhile, the longest a read of `records` and an insert into `events` waited, polled on
-                      connections of their own every 20 ms: what traffic sees of the migrations' locks
+  waits               meanwhile, the longest each probe waited, polled on connections of its own every 20 ms: what
+                      traffic sees of the migrations' locks. A read of `records`, a write to `records` and to
+                      `events` (each rolled back), and a search of `vectors` (nearest neighbours among a few
+                      hundred rows: the table's locks, not an exact scan's time); `probe_errors` counts the polls
+                      that failed (a table being replaced), and `failed_waits` keeps the longest of those, by
+                      probe: a poll that waited on a lock and then failed still waited
   hash_conversion_s   `upgrade_hashes()` with a secret set: what the first start with
-                      RECEIPTDB_SUBJECT_SECRET does (ADR-0011), reading the tables once
+                      RECEIPTDB_SUBJECT_SECRET does (ADR-0011): `records` on its indexes since 0042 (GK-7), the
+                      other tables once
   restart_s           a second `init_schema()`: the one query a current schema costs
 Writes bench/results-upgrade.json.
 """
@@ -80,23 +86,58 @@ class Steps(logging.Handler):
             self.steps.append(record.migration)
 
 
-def probe(sql_text: str, stop: threading.Event, worst: dict, key: str) -> None:
-    """Run `sql_text` every 20 ms on a connection of its own (in a transaction rolled back), keeping the longest wait."""
+# The probes polled through the migrations (`waits`): each statement's longest wait, by key. The writes are rolled back.
+# Every column they name is in the 0.3.1 schema (NOT NULL ones without a default included), so they run before and
+# after every migration. The search reads the vectors' table as a search does, its nearest neighbours among the first
+# few hundred rows: what it times is the table's locks, not a scan of every vector.
+PROBES = {
+    "read_records_s": "SELECT 1 FROM records LIMIT 1",
+    "write_records_s": "INSERT INTO records (id, kind, payload, transform, trust, license, license_rank, ai_generated, pii, "
+                       "origins) VALUES (md5(random()::text) || md5(random()::text), 'chunk', 'probe', 'probe@1', 1, "
+                       "'internal', 0, false, false, '{}')",
+    "write_events_s": "INSERT INTO events (op, detail) VALUES ('probe', '{}')",
+    "search_vectors_s": "SELECT v.id FROM (SELECT id, embedding FROM vectors LIMIT 500) v "
+                        "ORDER BY v.embedding <-> (SELECT embedding FROM vectors LIMIT 1) LIMIT 10",
+}
+
+
+def default_events(chunks: int, events: int | None) -> int:
+    """`--events` as given, else one per ten chunks from 1M chunks (several migrations scan or index the log, and a bulk
+    load writes almost none), and none below."""
+    if events is not None:
+        return events
+    return chunks // 10 if chunks >= 1_000_000 else 0
+
+
+def probe(sql_text: str, stop: threading.Event, worst: dict, key: str, errors: dict | None = None, conn=None,
+          failed: dict | None = None) -> None:
+    """Run `sql_text` every 20 ms on a connection of its own (in a transaction rolled back), keeping the longest wait in
+    `worst[key]`, counting the polls that failed in `errors[key]` and keeping the longest of those in `failed[key]`: a
+    poll that queued behind a migration's lock and then failed (the table replaced under it) waited all the same, and
+    kept apart, a probe that only fails still reports what it waited."""
     import psycopg
     from psycopg import sql
     from receiptdb.ledger import DEFAULT_DSN
-    conn = psycopg.connect(os.environ.get("RECEIPTDB_DSN", DEFAULT_DSN), autocommit=True)
-    conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(SCHEMA)))
+    own = conn is None
+    if own:
+        conn = psycopg.connect(os.environ.get("RECEIPTDB_DSN", DEFAULT_DSN), autocommit=True)
+        conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(SCHEMA)))
+    errors = {} if errors is None else errors
+    failed = {} if failed is None else failed
+    errors.setdefault(key, 0)
     while not stop.is_set():
         t = time.perf_counter()
         try:
             with conn.transaction(force_rollback=True):
                 conn.execute(sql_text)
         except psycopg.Error:
-            pass  # a table the migration is changing under it: the next poll sees the new one
-        worst[key] = max(worst.get(key, 0.0), time.perf_counter() - t)
+            errors[key] += 1  # a table the migration is changing under it: the next poll sees the new one
+            failed[key] = max(failed.get(key, 0.0), time.perf_counter() - t)
+        else:
+            worst[key] = max(worst.get(key, 0.0), time.perf_counter() - t)
         stop.wait(0.02)
-    conn.close()
+    if own:
+        conn.close()
 
 
 def main() -> None:
@@ -106,8 +147,10 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--release", default="0.3.1", choices=sorted(RELEASES))
     ap.add_argument("--chunks", type=int, default=1_000_000)
-    ap.add_argument("--events", type=int, default=0, help="events to add to the release's log before upgrading")
+    ap.add_argument("--events", type=int, default=None,
+                    help="events to add to the release's log before upgrading (default: chunks/10 from 1M chunks, else 0)")
     args = ap.parse_args()
+    args.events = default_events(args.chunks, args.events)
     with run_lock():
         versions = preflight(need=("numpy",))
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,16 +171,16 @@ def main() -> None:
         led = Ledger.connect(schema=SCHEMA)
         led.hasher = Hasher()  # first the migrations alone, as a start without a secret runs them
         before = migrate.version(led.conn)
-        steps, stop, worst = Steps(), threading.Event(), {}
+        steps, stop, worst, errors, failed = Steps(), threading.Event(), {}, {}, {}
         logging.getLogger("receiptdb.migrate").addHandler(steps)
         logging.getLogger("receiptdb.migrate").setLevel(logging.INFO)
-        probes = [threading.Thread(target=probe, args=(q, stop, worst, k)) for k, q in (
-            ("read_records_s", "SELECT 1 FROM records LIMIT 1"),
-            ("write_events_s", "INSERT INTO events (op, detail) VALUES ('probe', '{}')"))]
+        probes = [threading.Thread(target=probe, args=(q, stop, worst, k, errors, None, failed)) for k, q in PROBES.items()]
         for p in probes:
             p.start()
         time.sleep(0.5)
         worst.clear()  # what the probes cost alone isn't a wait
+        errors.update(dict.fromkeys(errors, 0))
+        failed.clear()
         t = time.perf_counter()
         led.init_schema()
         migrations_s = time.perf_counter() - t
@@ -157,7 +200,9 @@ def main() -> None:
            "events": loaded.get("events"), "schema_version": {"before": before, "after": after},
            "migrations_s": round(migrations_s, 2),
            "steps": [{k: s[k] for k in ("step", "version", "seconds")} for s in steps.steps],
-           "waits": {k: round(v, 3) for k, v in worst.items()}, "hash_conversion_s": round(hash_conversion_s, 2),
+           "waits": {k: round(v, 3) for k, v in sorted(worst.items())}, "probe_errors": dict(sorted(errors.items())),
+           "failed_waits": {k: round(v, 3) for k, v in sorted(failed.items())},
+           "hash_conversion_s": round(hash_conversion_s, 2),
            "hash_conversion_rows": converted, "restart_s": round(restart_s, 3),
            "postgres": versions["postgres"], "pgvector": versions["pgvector"]}
     print(json.dumps(out, indent=2), flush=True)

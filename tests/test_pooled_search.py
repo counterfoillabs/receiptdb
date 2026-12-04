@@ -151,6 +151,7 @@ def test_every_data_statement_carries_the_requests_settings(corpus, monkeypatch,
     schema = {"k": DEFAULT, **KEYS}[key]
     _switch(monkeypatch, fewer)
     monkeypatch.setattr(ledger_mod, "SELECTIVE_ROWS", selective)
+    monkeypatch.setattr(ledger_mod, "_selective_share", lambda: 0.0)  # the threshold is the variant's, whatever the corpus
     log = StatementLog(DSN)
     try:
         with served(monkeypatch, log.dsn()) as api:
@@ -162,6 +163,8 @@ def test_every_data_statement_carries_the_requests_settings(corpus, monkeypatch,
                 _cold()
             else:
                 _request(api, variant)  # warm, as the explicit run left it
+            if variant == "short index scan, then exact":
+                ledger_mod._SELECTIVE_CACHE.clear()  # a short scan makes the caller's next searches filter-first
             since = log.stamp()
             got = _request(api, variant)
             ran = log.statements(since)
@@ -239,7 +242,7 @@ def test_an_error_mid_pipeline_then_the_next_request(corpus, monkeypatch):
             _request(api, "index")
             with monkeypatch.context() as m:
                 for name in ("ANN_SETTINGS", "ANN_SETTINGS_GENERIC"):  # whichever the search sends
-                    m.setattr(ledger_mod, name, "SELECT set_config('hnsw.ef_search', %s, true), 1 / 0")
+                    m.setattr(ledger_mod, name, "SELECT set_config('hnsw.ef_search', %(ef)s, true), 1 / 0")
                 r = api.post("/v1/search", json={"vector": EMB.embed("topic3 item"), "model": EMB.model, "k": 5,
                                                  "policy": {"principals": ["group:a"]}},
                              headers={"Authorization": "Bearer t"})

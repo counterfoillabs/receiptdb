@@ -1,5 +1,5 @@
-"""The GitHub Actions workflows install from the lock and run pinned code (M5-04 piece 2; the design is
-`internal/roadmap/m5-04-design.md`, sections 1, 4 and 6). No database, no network.
+"""The GitHub Actions workflows install from the lock and run pinned code (M5-04 piece 2; the design
+notes' sections 1, 4 and 6). No database, no network.
 
 What it holds: no workflow resolves a package at run time (every Python install is `uv sync --frozen`, Enterprise and
 the spaCy model on top with `--no-deps`, the model by hash; `npm ci` with no fallback); every setup-uv step installs the
@@ -890,6 +890,30 @@ def test_the_python_job_takes_its_legs_from_the_changes_job():
     assert "needs.changes.outputs.legs == '4'" in expr and expr.index("[{") < expr.index("||")
 
 
+
+def test_the_test_model_is_fetched_before_the_tests_on_the_shard_that_loads_it():
+    """The one model a test loads for real (tests/models.py) is fetched by a step of its own, after the services step
+    lists the shard's files and before the Test step, so no download runs under a test's timeout (2026-12-04: three
+    legs of two runs past 120 s). It gates on the shard's files, the scanners' test among them or the collection
+    failed (`ci_services.EVERY_GROUP`, which starts everything), and can fail the job: tests/models.py exits 1 on an
+    error other than an unreachable Hub (a revision gone, a broken install), which a skip would hide."""
+    steps = ci()["jobs"]["python"]["steps"]
+    names = [str(s.get("name", "")) for s in steps]
+    fetch = next(i for i, s in enumerate(steps) if "python -m tests.models" in s.get("run", ""))
+    test = next(i for i, n in enumerate(names) if n.startswith("Test"))  # "Test" alone in the Community export's ci.yml
+    services = next(i for i, s in enumerate(steps) if "ci_services.py prepare" in s.get("run", ""))
+    assert services < fetch < test, names
+    run = steps[fetch]["run"]
+    assert "--files \"${{ runner.temp }}/shard-files.txt\"" in steps[services]["run"]
+    assert 'files="${{ runner.temp }}/shard-files.txt"' in run
+    assert "grep -qx tests/test_scanners.py \"$files\"" in run
+    assert f"grep -q '^{load_ci_services().EVERY_GROUP}' \"$files\"" in run
+    assert run.index("grep") < run.index("python -m tests.models")
+    assert "continue-on-error" not in steps[fetch] and "|| true" not in run and "if" not in steps[fetch]
+    from tests import models, skips
+    assert skips.TINY_MODEL == "tests/test_scanners.py::test_prompt_guard_segments_with_a_real_tokenizer_and_model"
+    assert models.UNREACHABLE.startswith("the tiny test model isn't reachable")
+
 def load_ci_services():
     spec = importlib.util.spec_from_file_location("ci_services", ROOT / "scripts/ci_services.py")
     mod = importlib.util.module_from_spec(spec)
@@ -1413,6 +1437,8 @@ MERGE_ITEM = ROOT / "scripts/merge-item.sh"
     ({"python (a)": "success", "typescript": "skipped", "reference": "skipped"}, False),
     ({"python (a)": "success", "kind": "skipped", "reference": "skipped"}, True),  # kind runs only on a deploy diff
     ({"python (a)": "success", "kind": "failure", "reference": "skipped"}, False),
+    ({}, False),  # a run with no jobs at all is not "every job green"
+    ({"changes": "success", "docker": "success", "reference": "skipped"}, False),  # no python leg ran
 ])
 def test_the_merge_script_reads_a_run_with_legs_and_a_skipped_reference_as_green(tmp_path, jobs, ok):
     repo = scratch(tmp_path)
@@ -2281,3 +2307,144 @@ def test_kind_tools_refuses_an_unknown_selection(tmp_path):
     r = subprocess.run(["bash", str(ROOT / "scripts/kind-tools.sh"), str(tmp_path)], env={**os.environ, "KIND_TOOLS": "kind"},
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 2 and "all or helm" in r.stderr and not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(not (MERGE_ITEM.exists() and all(shutil.which(t) for t in ("git", "bash", "jq"))), reason="needs the merge script, git, bash and jq")
+@pytest.mark.parametrize("shape,ok", [
+    ("changelog", True),              # #309: the CHANGELOG commit's run, legs and all, reads the code it equals
+    ("changelog-then-docs", True),    # the same, and a docs commit after it has its `reference` run read
+    ("later-red", False),             # the later run is red too: the code commit's run is read and refused
+    ("later-in-progress", False),     # the later run hasn't finished: not a read
+    ("later-without-legs", False),    # the later run is `reference` alone: no legs ran on the code
+    ("code-in-progress", False),      # the code commit's own run hasn't finished: wait for it, never read past it
+    ("main-side", False),             # a green run on main's commit the merge brought: main's code tree, not the branch's
+])
+def test_the_merge_script_reads_a_later_green_run_of_a_red_code_commits_tree(tmp_path, shape, ok):
+    """#309: the code commit's run failed only `changelog`; the next commit added the CHANGELOG line alone and its run
+    was green with every job. That run is of the code commit's tree outside docs/ and CHANGELOG.md, legs and all, so it
+    reads the code. A run that is red, unfinished, without legs or of another code tree does not."""
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    repo = scratch(tmp_path)
+    git(repo, "branch", "-M", "main")
+    git(repo, "remote", "add", "origin", str(remote))
+    git(repo, "checkout", "-qb", "b")
+    code = commit(repo, "receiptdb/x.py")
+    red = {"status": "completed", "jobs": green()["jobs"] + [{"name": "changelog", "conclusion": "failure"}]}
+    docs_run = {"status": "completed", "jobs": [{"name": "reference", "conclusion": "success"},
+                                                 {"name": PY17, "conclusion": "skipped"}]}
+    lists = {code: [{"databaseId": 5, "status": "in_progress" if shape == "code-in-progress" else "completed",
+                     "conclusion": "" if shape == "code-in-progress" else "failure"}]}
+    views = {5: red, 6: green(), 7: docs_run}
+    if shape == "main-side":
+        git(repo, "checkout", "-q", "main")
+        later = commit(repo, "CHANGELOG.md")
+        git(repo, "checkout", "-q", "b")
+        git(repo, "merge", "-q", "--no-ff", "-m", "Merge main", "main")
+    else:
+        later = commit(repo, "CHANGELOG.md")
+    status, view = {"later-red": ("completed", red), "later-in-progress": ("in_progress", green(status="in_progress")),
+                    "later-without-legs": ("completed", docs_run)}.get(shape, ("completed", green()))
+    lists[later] = [{"databaseId": 6, "status": status, "conclusion": "success" if status == "completed" else ""}]
+    views[6] = view
+    docs = None
+    if shape == "changelog-then-docs":
+        docs = commit(repo, "docs/a.md")
+        lists[docs] = [{"databaseId": 7, "status": "completed", "conclusion": "success"}]
+    tip = git(repo, "rev-parse", "HEAD")
+    assert git(repo, "diff", "--name-only", code, tip, "--", ".", ":!docs", ":!CHANGELOG.md") == ""
+    git(repo, "checkout", "-q", "main")
+    git(repo, "push", "-q", "origin", "main", "b")
+    lists.setdefault(tip, []).extend(read_green())
+    gh = fixtures(tmp_path, lists, views)
+    r = subprocess.run(["bash", str(MERGE_ITEM), "b"], cwd=repo, env={**os.environ, **GIT_IDENTITY, **gh},
+                       capture_output=True, text=True, timeout=60)
+    assert (r.returncode == 0) == ok, r.stdout + r.stderr
+    assert ("Merged b" in r.stdout) == ok
+    assert (f"{code[:7]}'s CI run is red; {later[:7]} has its code tree" in r.stderr) == ok, r.stderr
+    if ok:
+        assert f"CI run 6 for {later[:7]}: every job green" in r.stdout
+        assert "CI run 5 for" not in r.stdout
+        assert ("CI run 7 for" in r.stdout) == bool(docs)
+    elif shape == "code-in-progress":
+        assert f"CI run 5 for {code[:7]} is in_progress: wait for it" in r.stderr, r.stderr
+    elif shape == "later-in-progress":  # the later run may yet read the code: wait for it, not the red run's reason
+        assert f"CI run 6 for {later[:7]} has {code[:7]}'s code tree and is in_progress: wait for it" in r.stderr, r.stderr
+        assert "not green" not in r.stderr
+    else:
+        assert f"CI run 5 for {code[:7]} is not green" in r.stderr and "changelog: failure" in r.stderr, r.stderr
+        assert "CI run 6" not in r.stdout + r.stderr  # the later run is never read in its place
+
+
+@pytest.mark.skipif(not (MERGE_ITEM.exists() and all(shutil.which(t) for t in ("git", "bash", "jq"))), reason="needs the merge script, git, bash and jq")
+@pytest.mark.parametrize("conclusion,jobs", [
+    ("startup_failure", []),  # ci.yml didn't parse: the run completed with no jobs
+    ("success", []),          # no jobs is never "every job green", whatever the conclusion says
+    ("failure", [{"name": PY17, "conclusion": "success"}]),  # the run's own conclusion is read, not only its jobs
+])
+def test_the_merge_script_refuses_a_run_that_completed_without_green_jobs(tmp_path, conclusion, jobs):
+    repo = scratch(tmp_path)
+    sha = git(repo, "rev-parse", "HEAD")
+    gh = fixtures(tmp_path, {sha: [{"databaseId": 5, "status": "completed", "conclusion": conclusion}]},
+                  {5: {"status": "completed", "jobs": jobs}})
+    r = subprocess.run(["bash", str(MERGE_ITEM), "--check", sha], cwd=repo, env={**os.environ, **gh}, capture_output=True, text=True)
+    assert r.returncode != 0 and "every job green" not in r.stdout, r.stdout + r.stderr
+    assert f"CI run 5 for {sha[:7]} is not green" in r.stderr, r.stderr
+
+
+@pytest.mark.skipif(not (MERGE_ITEM.exists() and all(shutil.which(t) for t in ("git", "bash", "jq"))), reason="needs the merge script, git, bash and jq")
+@pytest.mark.parametrize("shape,ok", [
+    ("docs-on-top", True),        # the merge of main's run has legs; a docs commit after it runs `reference` alone
+    ("docs-on-top-red", False),   # the merge's run is red: its reason refuses, not the docs run's skipped legs
+])
+def test_the_merge_script_reads_past_a_docs_run_to_the_run_with_legs(tmp_path, shape, ok):
+    """#293 with a docs commit on top: the newest commit with the code's tree has only a `reference` run, which is no
+    read of the code; the merge of main's run, legs and all, is. Fail-closed: red, it is what refuses."""
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    repo = scratch(tmp_path)
+    git(repo, "branch", "-M", "main")
+    git(repo, "remote", "add", "origin", str(remote))
+    git(repo, "checkout", "-qb", "b")
+    code = commit(repo, "receiptdb/x.py")
+    git(repo, "checkout", "-q", "main")
+    commit(repo, "site/index.html")
+    git(repo, "checkout", "-q", "b")
+    git(repo, "merge", "-q", "--no-ff", "-m", "Merge main", "main")
+    merge = git(repo, "rev-parse", "HEAD")
+    docs = commit(repo, "docs/a.md")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "push", "-q", "origin", "main", "b")
+    docs_run = {"status": "completed", "jobs": [{"name": "reference", "conclusion": "success"},
+                                                 {"name": PY17, "conclusion": "skipped"}]}
+    lists = {merge: [{"databaseId": 5, "status": "completed", "conclusion": "success" if ok else "failure"}],
+             docs: [{"databaseId": 6, "status": "completed", "conclusion": "success"}] + read_green()}
+    gh = fixtures(tmp_path, lists, {5: green() if ok else green(python="failure"), 6: docs_run})
+    r = subprocess.run(["bash", str(MERGE_ITEM), "b"], cwd=repo, env={**os.environ, **GIT_IDENTITY, **gh},
+                       capture_output=True, text=True, timeout=60)
+    assert (r.returncode == 0) == ok, r.stdout + r.stderr
+    assert f"{code[:7]} has no CI run; {merge[:7]} has its code tree and a run" in r.stderr, r.stderr
+    if ok:
+        assert f"CI run 5 for {merge[:7]}: every job green" in r.stdout and f"CI run 6 for {docs[:7]}: every job green" in r.stdout
+    else:
+        assert f"CI run 5 for {merge[:7]} is not green" in r.stderr and f"{PY17}: failure" in r.stderr, r.stderr
+
+
+@pytest.mark.skipif(not (MERGE_ITEM.exists() and all(shutil.which(t) for t in ("git", "bash", "jq"))), reason="needs the merge script, git, bash and jq")
+def test_a_gh_failure_while_finding_the_code_run_stops_the_gate(tmp_path):
+    """A gh that fails is not "no run" or "red": the gate says so and stops."""
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    repo = scratch(tmp_path)
+    git(repo, "branch", "-M", "main")
+    git(repo, "remote", "add", "origin", str(remote))
+    git(repo, "checkout", "-qb", "b")
+    commit(repo, "receiptdb/x.py")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "push", "-q", "origin", "main", "b")
+    gh = fixtures(tmp_path)
+    (tmp_path / "ghfix" / "bin" / "gh").write_text("#!/bin/sh\necho 'gh: HTTP 502' >&2\nexit 1\n")
+    r = subprocess.run(["bash", str(MERGE_ITEM), "b"], cwd=repo, env={**os.environ, **GIT_IDENTITY, **gh},
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode != 0 and "Merged b" not in r.stdout, r.stdout + r.stderr
+    assert "gh failed listing the CI runs for" in r.stderr, r.stderr

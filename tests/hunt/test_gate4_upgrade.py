@@ -1,4 +1,4 @@
-"""The 0.7 milestone gate (2026-10-10): the upgrade path from 0.6.0 (`internal/releasing.md` step 4). A database
+"""The 0.7 milestone gate (2026-10-10): the upgrade path from 0.6.0 (the release checklist, step 4). A database
 0.6.0's own code wrote (tests/releases.py: the archive or git history), with records, events, a quarantined source, a
 hold with a deferred DSR erasure and a retention requirement, under a subject secret, is upgraded by the current
 `receipt migrate` (M4-12), then compared with a fresh install of this code, catalog by catalog, and used; 0.6.0's code

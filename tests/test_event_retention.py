@@ -8,7 +8,7 @@ import pytest
 
 from receiptdb import Ledger, ReceiptError
 from receiptdb.cli import main
-from tests.helpers import days_ago
+from tests.helpers import days_ago, drain, webhook
 
 SCHEMA = "receipt_test_event_retention"
 L = {"trust": "verified", "license": "internal"}
@@ -64,6 +64,46 @@ def test_the_old_log_is_archived_and_deleted_and_the_feed_carries_on(led, tmp_pa
     resumed = led.events(after=archived_cursor, ops=None, limit=1000)              # a cursor that was archived
     assert resumed and resumed[0]["at"] > "2026"                                   # starts at the oldest remaining
     assert led.archive_events(cutoff, out)["events"] == 0                    # nothing older left
+
+
+def test_an_archive_that_takes_every_event_doesnt_restart_the_feeds_positions(led, tmp_path):
+    """A ledger nobody wrote to for six months: the cut is past its last event, the archive deletes every row, and the
+    stamp numbered from the highest position present, so the archive's own event was stamped 1 (migration 0037; the
+    cold review of the GH-1 design, R1). The top survives the deletes: positions carry on above every one handed out, a
+    reader that keeps a position (the Enterprise chain) is still below every later event, and a poller and a webhook
+    endpoint whose cursors (event IDs) were archived get every later event, as they did before."""
+    import httpx
+    got: list[int] = []
+
+    def handle(request):
+        got.extend(e["id"] for e in json.loads(request.content)["events"])
+        return httpx.Response(204)
+    history(led, 3, 0)
+    cursor = led.events(ops=None, limit=1000)[-1]["id"]                          # a consumer that read everything
+    hook = webhook(led, httpx.Client(transport=httpx.MockTransport(handle)))     # its cursor: the feed's end
+    top = led.conn.execute("SELECT max(feed_seq) AS s FROM events").fetchone()["s"]
+    assert top == 6 and led.conn.execute("SELECT 1 FROM settings WHERE key = 'feed_top'").fetchone() is None
+    assert led.archive_events(days_ago(led, 300), tmp_path / "all.jsonl")["events"] == 6
+    assert led.conn.execute("SELECT count(*) AS n FROM events WHERE op <> 'archive'").fetchone()["n"] == 0
+    assert led.conn.execute("SELECT value FROM settings WHERE key = 'feed_top'").fetchone()["value"] == str(top)
+    led.put_source("newest", "doc://newest", L)
+    led.retract("doc://newest", "after the archive")
+    after = led.events(after=cursor, ops=None, limit=1000)
+    assert [e["op"] for e in after] == ["archive", "put_source", "retract"]
+    seqs = [r["feed_seq"] for r in led.conn.execute("SELECT feed_seq FROM events ORDER BY feed_seq")]
+    assert seqs == [top + 1, top + 2, top + 3]                                   # never 1 again
+    assert drain(hook, led) == 1 and got == [after[-1]["id"]]                    # the lifecycle event, once
+    # The mark only grows: a later archive of fewer positions leaves it, and a delete of none writes nothing
+    led.conn.execute("DELETE FROM events WHERE feed_seq = %s", (top + 1,))
+    assert led.conn.execute("SELECT value FROM settings WHERE key = 'feed_top'").fetchone()["value"] == str(top + 1)
+    led.conn.execute("UPDATE settings SET value = '100' WHERE key = 'feed_top'")
+    led.conn.execute("DELETE FROM events WHERE feed_seq = %s", (top + 2,))
+    led.conn.execute("DELETE FROM events WHERE id = -1")
+    assert led.conn.execute("SELECT value FROM settings WHERE key = 'feed_top'").fetchone()["value"] == "100"
+    led.conn.execute("TRUNCATE events CASCADE")                                  # not a path of ours; the top holds
+    led.put_source("again", "doc://again", L)
+    led.events(ops=None, limit=1)
+    assert led.conn.execute("SELECT min(feed_seq) AS s FROM events").fetchone()["s"] == 101
 
 
 def test_the_command(led, tmp_path, capsys):

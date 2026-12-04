@@ -9,7 +9,7 @@ conflict Postgres reports as a deadlock or serialisation failure); anything else
 a finding. RECEIPTDB_HUNT=1 to run; it needs a database.
 
 Not run during the hunt (the shared database was busy, 2026-11-30): written from the code, to run with the gate's
-runs half (`internal/findings.md`, section GA)."""
+runs half (the findings register, section GA)."""
 
 import itertools
 

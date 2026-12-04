@@ -52,7 +52,7 @@ from psycopg import sql
 
 from receiptdb import Ledger, Policy
 from receiptdb.labels import LICENSE_RANKS, TRUST_LEVELS
-from receiptdb.ledger import _vec, record_id
+from receiptdb.ledger import _corpus_rows, _vec, record_id
 
 from .bench import MODEL, Data, pct
 from .harness import recall_summary
@@ -371,15 +371,16 @@ def selectivity(led: Ledger, corpus: Corpus, qs: list[np.ndarray], k: int) -> di
     t = time.perf_counter()
     out["index"] = led.create_ann_index(MODEL, corpus.vecs.shape[1], concurrently=False)
     out["index"]["build_s"] = round(time.perf_counter() - t, 1)
+    vectors = _corpus_rows(led._search_cfg(MODEL), MODEL)  # what the search's threshold reads (GH-17)
     for level in LEVELS:
         pol = callers[level]
         row = out["levels"][level]
-        row["path"] = "filter-first exact" if led._few_readable(pol, MODEL) else "HNSW, iterative scan"
+        row["path"] = "filter-first exact" if led._few_readable(pol, MODEL, None, vectors) else "HNSW, iterative scan"
         row["HNSW present"] = timed(lambda q: ids(led.search_vector(q, MODEL, pol, k)), qs, truths[level], k)
         meta = {f"m{LEVELS[level]}": "0"}
         bypass = Policy(bypass_acl=True)
         row["meta filter instead"] = {
-            "path": "filter-first exact" if led._few_readable(bypass, MODEL, meta) else "HNSW, iterative scan",
+            "path": "filter-first exact" if led._few_readable(bypass, MODEL, meta, vectors) else "HNSW, iterative scan",
             **timed(lambda q: ids(led.search_vector(q, MODEL, bypass, k, meta=meta)), qs, truths[level], k)}
         print(json.dumps({level: row}), flush=True)
     out["HNSW, reads everything"] = timed(lambda q: ids(led.search_vector(q, MODEL, everyone, k)), qs,

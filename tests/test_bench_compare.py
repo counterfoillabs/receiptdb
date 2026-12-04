@@ -157,13 +157,17 @@ def test_the_worktree_goes_when_the_run_is_stopped(tmp_path, sig, ignored):
                          cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN if ignored else signal.SIG_DFL))
     try:
-        for _ in range(200):  # until its worktree exists and a read has started
-            if bench_worktrees(tmp_path) != before:
-                break
+        # ready when a read of its own has started, so its worktree is made (a stop during `git worktree add` and one
+        # while a child starts are proved on their own, below): a wait for the worktree then a fixed sleep stopped it
+        # mid-add on a slow checkout, and a `pgrep` over every process saw another run's read (both 1 in 20)
+        reads, deadline = [], time.monotonic() + 120
+        while not reads and p.poll() is None and time.monotonic() < deadline:
+            reads = subprocess.run(["pgrep", "-P", str(p.pid), "-f", "bench.parse_bounds --one pdf_ocr"],
+                                   capture_output=True, text=True).stdout.split()
             time.sleep(0.05)
-        else:
-            pytest.fail("the comparison's worktree never appeared: the stop below would prove nothing")
-        time.sleep(1.5)
+        if not reads:
+            pytest.fail("no read of the comparison's ever started: the stop below would prove nothing")
+        assert bench_worktrees(tmp_path) != before
         p.send_signal(getattr(signal, sig))
         assert p.wait(timeout=60) != 0
     finally:
@@ -171,11 +175,77 @@ def test_the_worktree_goes_when_the_run_is_stopped(tmp_path, sig, ignored):
             p.kill()
     assert bench_worktrees(tmp_path) == before
     for _ in range(100):  # the read is killed as the run unwinds; give it a moment to go
-        left = subprocess.run(["pgrep", "-f", "bench.parse_bounds --one pdf_ocr"], capture_output=True, text=True).stdout
-        if not left.strip():
+        left = [r for r in reads if subprocess.run(["ps", "-p", r], capture_output=True).returncode == 0]
+        if not left:
             break
         time.sleep(0.05)
-    assert not left.strip(), f"a read still running: {left}"
+    assert not left, f"a read still running: {left}"
+
+
+def test_a_worktree_stopped_mid_add_is_removed(tmp_path, monkeypatch):
+    """(4): a stop during `git worktree add` kills it with the tree still locked ("initializing"); the removal takes it
+    anyway, and the `mkdtemp` directory too."""
+    pb = importlib.import_module("bench.parse_bounds")
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    before = bench_worktrees(tmp_path)
+    with pb.worktree_of("HEAD") as (path, _sha):
+        subprocess.run(["git", "worktree", "lock", "--reason", "initializing", path], cwd=ROOT, check=True)
+    assert bench_worktrees(tmp_path) == before and not Path(path).exists()
+
+
+def test_a_worktree_stopped_before_its_git_file_is_removed(tmp_path, monkeypatch):
+    """(4): an add stopped before it wrote `path/.git`: `git worktree remove` refuses that tree, and its lock keeps it
+    from `prune`; the removal unlocks it and prunes it."""
+    pb = importlib.import_module("bench.parse_bounds")
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    before = bench_worktrees(tmp_path)
+    with pb.worktree_of("HEAD") as (path, _sha):
+        subprocess.run(["git", "worktree", "lock", "--reason", "initializing", path], cwd=ROOT, check=True)
+        (Path(path) / ".git").unlink()
+    assert bench_worktrees(tmp_path) == before and not Path(path).exists()
+
+
+def test_a_stop_while_a_child_starts_kills_the_child(monkeypatch):
+    """(4): a stop raised inside `Popen` (between the fork and the child's exec) leaves the child running with no
+    handle to kill it by; `_run` holds the stop until the child has one, then kills it."""
+    import signal
+    pb = importlib.import_module("bench.parse_bounds")
+    started = []
+    real = subprocess.Popen
+
+    def popen(*a, **kw):  # the stop lands while the child is starting
+        started.append(real(*a, **kw))
+        pb._stop(signal.SIGTERM, None)
+        return started[-1]
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    try:
+        with pytest.raises(SystemExit) as e:
+            pb._run([sys.executable, "-c", "import time; time.sleep(60)"])
+    finally:
+        pb._held.clear()
+    assert e.value.code == 128 + signal.SIGTERM
+    assert started[0].poll() is not None  # killed, not left running
+
+
+def test_a_stop_just_after_a_child_starts_kills_the_child(monkeypatch):
+    """(4): the stop held until `_run`'s `try`, so one landing after `Popen` returns but before the `try` (here, in
+    the `with`'s enter) still has the child killed."""
+    import signal
+    pb = importlib.import_module("bench.parse_bounds")
+    started = []
+
+    class Popen(subprocess.Popen):
+        def __enter__(self):
+            started.append(self)
+            pb._stop(signal.SIGTERM, None)
+            return super().__enter__()
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+    try:
+        with pytest.raises(SystemExit):
+            pb._run([sys.executable, "-c", "import time; time.sleep(60)"])
+    finally:
+        pb._held.clear()
+    assert started[0].poll() is not None  # killed, not left running
 
 
 @pytest.mark.parametrize("base,head,expected", [

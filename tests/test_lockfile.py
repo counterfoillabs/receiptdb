@@ -1,5 +1,5 @@
 """`uv.lock`, the one lock the Makefile and the images install from (M5-04 piece 1, decision 66 (b); the design is
-`internal/roadmap/m5-04-design.md`, section 1). No database.
+M5-04's design notes, section 1: the lock). No database.
 
 What it holds: the lock is current; it names no Enterprise package, and Enterprise's dependencies are inside the
 `server` extra's locked closure, so `--no-deps` on top leaves nothing missing; the Dockerfiles install from the lock

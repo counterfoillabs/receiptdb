@@ -1,6 +1,6 @@
 """The 0.7 milestone gate (2026-10-10): access probes over what 0.7 added (the hunt's second area: every method that
 takes a policy constrains it; every route). Each test either passes (a probe that held) or demonstrates a finding
-recorded in `internal/findings.md`, section BY; the docstring says which. RECEIPTDB_HUNT=1 to run."""
+recorded in the findings register, section BY; the docstring says which. RECEIPTDB_HUNT=1 to run."""
 
 import asyncio
 

@@ -1,15 +1,19 @@
 """The rolling-upgrade window, per release pair (roadmap M3-28): what the older release's code does against the newer
 release's schema while both run, one test per statement in the upgrade notes ("The rolling-upgrade window"; the 0.4 -> 0.5 pair's are in
-internal/upgrading-history.md since M6-25).
+the internal upgrade history since M6-25).
 
 An older release refuses to *start* against a newer schema, but replicas already running when the first new one
 migrates the database keep serving until they are replaced. Both sides run as the releases' own code
 (tests/releases.py) in subprocesses: the newer release builds the schema and the data, the older one acts against it,
 then the newer one runs the catch-up steps the section names. Each test reads its part of what they recorded.
-The 0.5 -> 0.6 pair is added at the 0.6 milestone gate (internal/releasing.md, step 4).
+The 0.5 -> 0.6 pair is added at the 0.6 milestone gate (the release checklist, step 4).
+
+GK-1, at the end: a warm long-lived connection (a ledger's, a server's pool's) across a column a migration adds, which
+the old replicas of every release from 1.0.0-rc.2 keep serving through.
 """
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -19,8 +23,8 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from receiptdb import Ledger
-from tests.helpers import DSN
+from receiptdb import Ledger, pooling
+from tests.helpers import DIRECT_DSN, DSN
 from tests import isolation
 from tests.releases import ROOT, release_tree, unavailable
 
@@ -95,7 +99,8 @@ r["source"] = led.put_source("A memo from a 0.4 replica", "wiki://memo-04", L)
 r["chunk"] = led.derive("chunk", "The memo from a 0.4 replica", [r["source"]], "split@1")
 r["embedding"] = led.embed(r["chunk"], emb)
 r["search_04"] = [h.record_id for h in led.search("memo", emb, k=10)]
-# The search index 0.5 dropped (migration 0007), built by a 0.4 replica (RECEIPTDB_AUTO_INDEX=on does this at 5,000 vectors).
+# The search index 0.5 dropped (migration 0007), built by a 0.4 replica (as its RECEIPTDB_AUTO_INDEX=on did at 5,000 vectors;
+# 0.4 had it off unless set, and since GH-14 it is on by default).
 r["index_04"] = led.create_ann_index(emb.model)["state"]
 
 # A held record.
@@ -218,7 +223,7 @@ def window_04_05(tmp_path_factory):
         pytest.skip("Postgres not running; `make up`")
     trees = {}
     if not UPGRADING.exists():
-        pytest.skip("the 0.4 -> 0.5 window's notes are internal (internal/upgrading-history.md), not in this tree")
+        pytest.skip("the 0.4 -> 0.5 window's notes are internal, not in this tree")
     for v in ("0.4.0", "0.5.0"):
         trees[v] = release_tree(v, tmp_path_factory.mktemp(f"release-{v}"))
         if trees[v] is None:
@@ -287,3 +292,208 @@ def test_an_index_a_0_4_replica_builds_is_of_its_own_shape_and_0_5_reports_it_re
     assert c["index_05_build_replaced"] is False and c["index_05_def_after_build"] == c["index_05_def"]  # `receipt index build` leaves it
     assert c["index_05_rebuild_replaced"] is True  # `--rebuild` replaces it with 0.5's own
     assert "halfvec_cosine_ops" in c["index_05_def_after_rebuild"] and "NOT retired" in c["index_05_def_after_rebuild"]
+
+
+# --- GK-1: a long-lived connection across a column a migration adds ---------------------------------------------------
+# A replica's connections live for hours and psycopg prepares a statement from its sixth run on one; a prepared
+# `SELECT *` fails with 0A000 ("cached plan must not change result type") once a migration adds a column, and kept
+# failing on that connection: an old replica answered 500 through the upgrade. Here the same release's code stands in
+# for the older one: what matters is a warm connection across an `ALTER TABLE ... ADD COLUMN`.
+
+PREPARED_SCHEMA = "receipt_test_rolling_prepared"
+WARM = 8  # runs of each statement before the column is added: psycopg prepares from the sixth (prepare_threshold 5)
+L = {"trust": "verified", "license": "internal"}
+
+
+def _add_column(schema: str, table: str, column: str) -> None:
+    """What a migration does, from a connection of its own."""
+    with psycopg.connect(DIRECT_DSN, autocommit=True) as other:
+        other.execute(f'ALTER TABLE "{schema}".{table} ADD COLUMN {column} text')
+
+
+@pytest.fixture
+def warmed():
+    try:
+        led = Ledger.connect(schema=PREPARED_SCHEMA)
+    except psycopg.OperationalError:
+        pytest.skip("Postgres not running; `make up`")
+    led.init_schema(reset=True)
+    try:
+        yield led
+    finally:
+        led.close()
+
+
+def test_a_warm_ledger_reads_and_writes_after_a_migration_adds_a_column_to_records(warmed):
+    led = warmed
+    first = led.put_source("The travel policy", "wiki://travel", L)
+    chunk = led.derive("chunk", "The travel policy text", [first], "split@1")
+    for i in range(WARM):
+        assert led.get(first, exact=True)["id"] == first
+        assert led.get(first[:12])["id"] == first
+        assert {r["id"] for r in led.list_records(limit=100)} >= {first, chunk}
+        assert [r["id"] for r in led.descendants(first)] == [chunk]
+        led.put_source(f"warming write {i}", f"wiki://warm/{i}", L)
+    assert led.conn._prepared._names, "nothing was prepared: the connection isn't warm"
+    _add_column(led.schema(), "records", "gk1_added")
+    assert led.get(first, exact=True)["id"] == first
+    assert led.get(first[:12])["id"] == first
+    assert first in {r["id"] for r in led.list_records(limit=50)}
+    assert [r["id"] for r in led.descendants(first)] == [chunk]
+    after = led.put_source("written after the column", "wiki://after", L)
+    assert led.get(after, exact=True)["payload"] == "written after the column"
+    assert led.retract("wiki://travel", "rolling probe").count > 0
+    assert "gk1_added" not in led.get(first, exact=True)  # the release's own columns, not the newer schema's
+
+
+def test_a_stale_plan_is_dropped_and_its_statement_sent_again_once_logged(warmed, caplog):
+    """The second layer, for a statement that still reads `*`: the connection's prepared statements are dropped (on the
+    server too), the statement is sent again, and the connection logs it once, not per statement."""
+    led = warmed
+    conn = led.conn
+    for _ in range(WARM):
+        conn.execute("SELECT * FROM holds").fetchall()
+        conn.execute("SELECT * FROM retention_requirements").fetchall()
+    assert conn._prepared._names
+    _add_column(led.schema(), "holds", "gk1_added")
+    _add_column(led.schema(), "retention_requirements", "gk1_added")
+    with caplog.at_level(logging.WARNING, logger="receiptdb.pooling"):
+        assert "gk1_added" in [c.name for c in conn.execute("SELECT * FROM holds").description]
+        conn.execute("SELECT 1").fetchall()  # the queued DEALLOCATE ALL goes with it
+        assert conn.execute("SELECT count(*) AS n FROM pg_prepared_statements", prepare=False).fetchone()["n"] == 0
+        for _ in range(WARM):  # prepared again, at the new shape
+            conn.execute("SELECT * FROM holds").fetchall()
+        assert "gk1_added" in [c.name for c in conn.execute("SELECT * FROM retention_requirements").description]
+    stale = [r.getMessage() for r in caplog.records if "result type changed" in r.getMessage()]
+    assert len(stale) == 1 and "dropped and the statement sent again" in stale[0], stale
+
+
+def test_a_stale_plan_in_another_language_is_dropped_and_sent_again(warmed, monkeypatch, caplog):
+    """Told apart by the function that raised it (RevalidateCachedQuery), which `lc_messages` doesn't translate: here
+    the English text matches nothing, and the server speaks German where it can (a superuser, and the de_DE locale
+    in its image: `pgvector/pgvector` has the catalog but not the locale, so CI's server stays English and the
+    patched text stands in for the translation)."""
+    led = warmed
+    conn = led.conn
+    monkeypatch.setattr(pooling, "STALE_PLAN_TEXT", "a text no server sends")
+    try:
+        conn.execute("SET lc_messages = 'de_DE.utf8'")
+        german = True
+    except psycopg.Error:
+        german = False
+    for _ in range(WARM):
+        conn.execute("SELECT * FROM holds").fetchall()
+    _add_column(led.schema(), "holds", "gk1_added")
+    with caplog.at_level(logging.WARNING, logger="receiptdb.pooling"):
+        assert "gk1_added" in [c.name for c in conn.execute("SELECT * FROM holds").description]
+    said = [r.getMessage() for r in caplog.records if "result type changed" in r.getMessage()]
+    assert len(said) == 1 and "sent again" in said[0], said
+    if german:
+        assert "Ergebnistyp" in said[0]
+
+
+def test_another_0a000_is_neither_sent_again_nor_drops_the_prepared_statements(warmed, caplog):
+    """Only "cached plan must not change result type" is a stale plan: any other 0A000 (a feature Postgres doesn't
+    have) runs once, fails, and leaves the connection's prepared statements and the log alone."""
+    led = warmed
+    conn = led.conn
+    conn.execute("CREATE SEQUENCE gk1_calls")
+    conn.execute("""CREATE FUNCTION gk1_unsupported() RETURNS int LANGUAGE plpgsql AS $$
+                    BEGIN PERFORM nextval('gk1_calls'); RAISE EXCEPTION 'not supported here' USING ERRCODE = '0A000';
+                    END $$""")
+    for _ in range(WARM):
+        conn.execute("SELECT count(*) AS n FROM holds").fetchall()
+    names = dict(conn._prepared._names)
+    assert names
+    with caplog.at_level(logging.WARNING, logger="receiptdb.pooling"), \
+            pytest.raises(psycopg.errors.FeatureNotSupported, match="not supported here"):
+        conn.execute("SELECT gk1_unsupported()")
+    assert conn.execute("SELECT last_value FROM gk1_calls", prepare=False).fetchone()["last_value"] == 1  # run once
+    assert dict(conn._prepared._names) == names
+    assert not [r for r in caplog.records if "result type changed" in r.getMessage()]
+
+
+def test_a_stale_plan_in_a_transaction_says_the_transaction_must_be_retried(warmed, caplog):
+    led = warmed
+    conn = led.conn
+    for _ in range(WARM):
+        conn.execute("SELECT * FROM holds").fetchall()
+    _add_column(led.schema(), "holds", "gk1_added")
+    with caplog.at_level(logging.WARNING, logger="receiptdb.pooling"), \
+            pytest.raises(psycopg.errors.FeatureNotSupported), conn.transaction():
+        conn.execute("SELECT * FROM holds")
+    said = [r.getMessage() for r in caplog.records if "result type changed" in r.getMessage()]
+    assert len(said) == 1 and "cleared; the transaction must be retried" in said[0] and "sent again" not in said[0]
+
+
+def test_a_stale_plan_inside_a_transaction_fails_once_and_the_next_one_succeeds(warmed):
+    """Inside a transaction the error has aborted it: not sent again, and the rollback empties the cache, so the next
+    transaction on the connection succeeds."""
+    led = warmed
+    conn = led.conn
+    for _ in range(WARM):
+        conn.execute("SELECT * FROM holds").fetchall()
+    _add_column(led.schema(), "holds", "gk1_added")
+    with pytest.raises(psycopg.errors.FeatureNotSupported), conn.transaction():
+        conn.execute("SELECT * FROM holds")
+    with conn.transaction():
+        assert "gk1_added" in [c.name for c in conn.execute("SELECT * FROM holds").description]
+
+
+def test_every_named_column_list_is_the_schema_the_migrations_make():
+    """`receiptdb.columns` is the schema's: a migration that adds a column to one of these tables adds it there too."""
+    from receiptdb.columns import COLUMNS
+    try:
+        led = Ledger.connect(schema=PREPARED_SCHEMA + "_columns")
+    except psycopg.OperationalError:
+        pytest.skip("Postgres not running; `make up`")
+    try:
+        led.init_schema(reset=True)
+        for table, names in COLUMNS.items():
+            found = tuple(r["column_name"] for r in led.conn.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema = %s AND table_name = %s "
+                "ORDER BY ordinal_position", (led.schema(), table)))
+            assert names == found, table
+    finally:
+        led.close()
+
+
+def test_a_warm_server_answers_after_a_migration_adds_a_column_to_records(warmed, monkeypatch):
+    """The finding's shape: one pooled connection, warm, across the column; every route the probe drove answers 200.
+    Under RECEIPTDB_POOLER=transaction the pool prepares nothing, and the same requests answer the same."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from receiptdb import HashEmbedder
+    from receiptdb.server import create_app
+    led = warmed
+    emb = HashEmbedder()
+    monkeypatch.setenv("RECEIPTDB_POOL_SIZE", "1")
+    first = led.put_source("The travel policy common", "roll://travel", L)
+    led.embed(led.derive("chunk", "The travel policy common", [first], "split@1"), emb)
+    vector = emb.embed("travel common")
+    with TestClient(create_app(schema=PREPARED_SCHEMA, api_key="k")) as api:
+        api.headers["Authorization"] = "Bearer k"
+
+        def drive(i: int) -> list[int]:
+            return [api.get(f"/v1/records/{first}").status_code,
+                    api.get("/v1/records?limit=5").status_code,
+                    api.get("/v1/events?limit=5").status_code,
+                    api.post("/v1/search", json={"vector": vector, "model": emb.model, "query": "travel common",
+                                                 "mode": "keyword", "k": 5}).status_code,
+                    api.post("/v1/search", json={"vector": vector, "model": emb.model, "k": 5}).status_code,
+                    api.post("/v1/sources", json={"uri": f"roll://w/{i}", "text": f"rolling write {i}",
+                                                  "labels": L}).status_code,
+                    api.post("/v1/retract", json={"ids": [first], "reason": "rolling probe", "dry_run": True}).status_code,
+                    api.get("/v1/status").status_code]
+
+        for i in range(WARM):
+            assert set(drive(i)) == {200}
+        # A dry run and a search roll back, and a rollback empties psycopg's cache: the reads alone, then, to warm it.
+        for _ in range(WARM):
+            assert {api.get(f"/v1/records/{first}").status_code, api.get("/v1/records?limit=5").status_code} == {200}
+        if pooling.mode() != pooling.TRANSACTION:
+            with api.app.state.pool.connection() as conn:
+                assert conn._prepared._names, "nothing was prepared: the pool's connection isn't warm"
+        _add_column(led.schema(), "records", "gk1_added")
+        for i in range(WARM, WARM + 3):
+            assert drive(i) == [200] * 8

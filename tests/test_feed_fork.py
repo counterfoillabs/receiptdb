@@ -16,7 +16,7 @@ import pytest
 
 from receiptdb import Ledger
 from receiptdb.cli import main
-from tests.helpers import DIRECT_DSN, new_incarnation, postgres_started, settle
+from tests.helpers import DIRECT_DSN, lose_events, new_incarnation, postgres_started, settle
 
 SCHEMA = "receipt_test_feed_fork"
 L = {"trust": "verified", "license": "internal"}
@@ -65,7 +65,7 @@ def snapshot(led) -> dict:
 
 def restore_snapshot(led, snap: dict) -> None:
     """A physical restore of `snapshot`: later events gone, the feed's settings and the sequence as they were then."""
-    led.conn.execute("DELETE FROM events WHERE id > %s", (snap["top"],))
+    lose_events(led, "id > %s", (snap["top"],))
     led.conn.execute("DELETE FROM settings WHERE key IN ('feed_floor', 'feed_forks')")
     for key, value in snap["settings"].items():
         led.conn.execute("INSERT INTO settings (key, value) VALUES (%s, %s)", (key, value))
@@ -75,7 +75,7 @@ def restore_snapshot(led, snap: dict) -> None:
 
 def restore(led, lost: list[int], unstamped: list[int], sequence: int) -> None:
     """What a physical restore to an earlier moment leaves behind (see the module's docstring)."""
-    led.conn.execute("DELETE FROM events WHERE id = ANY(%s)", (lost,))
+    lose_events(led, "id = ANY(%s)", (lost,))
     led.conn.execute("UPDATE events SET feed_seq = NULL WHERE id = ANY(%s)", (unstamped,))
     led.conn.execute("SELECT setval(pg_get_serial_sequence('events', 'id'), %s)", (sequence,))
     new_incarnation(led)
@@ -139,6 +139,84 @@ def test_an_archived_cursor_starts_from_the_oldest_event_and_an_unknown_one_too(
         assert ids(led.events(after=out_of_range, ops=None, limit=1000)) == remaining
 
 
+def _archive_everything(led, tmp_path) -> int:
+    """Every event aged past the floor and archived; the highest position the feed had handed out."""
+    from tests.helpers import days_ago
+    everything(led)
+    top = led.conn.execute("SELECT max(feed_seq) AS s FROM events").fetchone()["s"]
+    led.conn.execute("UPDATE events SET at = now() - interval '400 days'")
+    done = led.archive_events(days_ago(led, 300), tmp_path / "all.jsonl")
+    assert done["events"] > 0
+    assert led.conn.execute("SELECT count(*) AS n FROM events WHERE op <> 'archive'").fetchone()["n"] == 0
+    return top
+
+
+def test_a_lost_cursor_after_an_archive_that_took_the_fork_misses_nothing(led, tmp_path):
+    """Migration 0037. A fork's `before_seq` is a position the fork's record keeps. An archive whose cut is past the
+    ledger's last event took every row, the stamp numbered from 1 again, and a consumer still holding a cursor the
+    restore lost (a poller that hadn't read since, a webhook endpoint whose cursor stood there) resumed from
+    `before_seq`, above the new events: served nothing, with no error, until the feed passed it. Now positions carry
+    on above the archive's, and the fork's `before_seq` holds only while the fork's own event is present."""
+    import httpx
+
+    from tests.helpers import drain, webhook
+    shared, restamped, lost = history(led)
+    got: list[int] = []
+
+    def handle(request):
+        got.extend(e["id"] for e in json.loads(request.content)["events"])
+        return httpx.Response(204)
+    hook = webhook(led, httpx.Client(transport=httpx.MockTransport(handle)))     # its cursor: the last lost event
+    assert led.conn.execute("SELECT value FROM settings WHERE key = 'webhook_cursor'").fetchone()["value"] == str(lost[-1])
+    restore(led, lost, restamped, max(restamped))
+    led.feed_forks()                                                             # another reader records the fork
+    fork = led.feed_forks()[0]
+    assert fork["before_seq"] == len(shared) and led._feed_position(lost[-1]) == fork["before_seq"]
+    top = _archive_everything(led, tmp_path)
+    assert top > fork["before_seq"]
+    write(led, 2, "after")
+    present = ids(everything(led))
+    assert len(present) == 5                                                     # the archive's event and two sources retracted
+    low = led.conn.execute("SELECT min(feed_seq) AS s FROM events").fetchone()["s"]
+    assert low == top + 1 > fork["before_seq"]                                   # positions carried on
+    for cursor in (lost[-1], lost[0], shared[0]):                                # lost ones, and one archived
+        assert led._feed_position(cursor) == 0
+        assert ids(led.events(after=cursor, ops=None, limit=1000)) == present
+    lifecycle = [r["id"] for r in led.conn.execute("SELECT id FROM events WHERE op = 'retract_ids' ORDER BY id")]
+    assert drain(hook, led) == len(lifecycle) == 2 and got == lifecycle
+
+
+def test_a_ledger_whose_positions_restarted_before_0037_serves_a_lost_cursor_everything(led, tmp_path):
+    """The repair: a ledger archived empty before migration 0037 has events stamped from 1 again, at or below its
+    fork's `before_seq`. Nothing is rewritten: a lost cursor pages from 0 once the fork's own event is gone, so those
+    events are served; and the positions after them continue above them."""
+    shared, restamped, lost = history(led)
+    restore(led, lost, restamped, max(restamped))
+    fork = led.feed_forks()[0]
+    _archive_everything(led, tmp_path)
+    led.conn.execute("DELETE FROM settings WHERE key = 'feed_top'")              # as before 0037: no top kept
+    write(led, 1, "after")
+    present = ids(everything(led))
+    seqs = [r["feed_seq"] for r in led.conn.execute("SELECT feed_seq FROM events ORDER BY feed_seq")]
+    assert seqs == [1, 2, 3] and fork["before_seq"] >= 3                         # the damage: positions handed out twice
+    assert led.feed_forks() == [fork]                                            # the record as it was written
+    assert ids(led.events(after=lost[-1], ops=None, limit=1000)) == present
+    write(led, 1, "later")
+    assert ids(led.events(after=lost[-1], ops=None, limit=1000))[:3] == present
+    assert ids(led.events(after=present[-1], ops=None, limit=1000)) == ids(everything(led))[3:]
+
+
+def test_a_forks_before_seq_holds_while_its_event_is_present(led, tmp_path):
+    """0037's rule changes nothing where the fork's event is still there: an archive of part of the old history leaves
+    the lost cursor resuming from `before_seq` when that position remains, and from the oldest remaining otherwise."""
+    shared, restamped, lost = history(led)
+    restore(led, lost, restamped, max(restamped))
+    fork = led.feed_forks()[0]
+    led.conn.execute("DELETE FROM events WHERE id = %s", (shared[0],))          # a prefix archived, before the fork
+    assert led._feed_position(lost[-1]) == fork["before_seq"]
+    assert ids(led.events(after=lost[-1], ops=None, limit=1000))[:len(restamped)] == restamped
+
+
 def test_forks_stack_and_each_lost_range_resumes_from_its_own_fork(led):
     shared, restamped, lost = history(led)
     restore(led, lost, restamped, max(restamped))
@@ -182,7 +260,7 @@ def restore_clean_copy(led, lost: list[int], unstamped: list[int], sequence: int
     """What a copy of a cleanly stopped data directory, restored, leaves behind: `restore`'s rows and sequence, with
     the unlogged state as the copy had it (the incarnation marker and `feed_floor` kept), under a PostgreSQL that
     started since the feed last jumped."""
-    led.conn.execute("DELETE FROM events WHERE id = ANY(%s)", (lost,))
+    lose_events(led, "id = ANY(%s)", (lost,))
     led.conn.execute("UPDATE events SET feed_seq = NULL WHERE id = ANY(%s)", (unstamped,))
     led.conn.execute("SELECT setval(pg_get_serial_sequence('events', 'id'), %s)", (sequence,))
     postgres_started(led)
@@ -513,7 +591,7 @@ def test_a_clock_behind_the_ids_forks_past_them_and_says_so(led):
     assert any("clock behind event IDs" in n for n in notices), notices
 
 
-# -- the fork off the writer's transaction (the RC1 gate's GA-3 to GA-6; internal/roadmap/ga-3-6-feed-fork-design.md) --
+# -- the fork off the writer's transaction (the RC1 gate's GA-3 to GA-6, and their design notes) --
 
 @pytest.fixture
 def other():
@@ -826,6 +904,13 @@ def _drop_order(conn, schema: str) -> list[str]:
         (schema,))]
 
 
+def _recorded(led) -> int:
+    """How many forks the ledger's `feed_forks` setting holds, read without `Ledger.feed_forks`, whose stamp records a
+    fork due itself: what the watch recorded, not what a reader would."""
+    row = led.conn.execute("SELECT value FROM settings WHERE key = 'feed_forks'").fetchone()
+    return len(json.loads(row["value"])) if row else 0
+
+
 def _drop_against_the_watch(led, name: str, held: str, release_after: float | None, schemas: list[str],
                             start_gap: float = 0.0) -> dict:
     """One race of `DROP SCHEMA name CASCADE` with the watch's `fork_feeds(schemas)`. Another session holds the
@@ -929,7 +1014,7 @@ def test_a_schema_dropped_while_the_watch_forks_is_dropped_and_the_watch_gives_w
     met = _drop_against_the_watch(led, name, held, None, [name, led.schema()])
     assert not met["hung"] and not met["drop_errors"], met
     assert not [e for e in met["watch_errors"] if isinstance(e, psycopg.errors.DeadlockDetected)], met
-    assert all(isinstance(e, incarnation.FORK_SKIPPED) for e in met["watch_errors"]), met
+    assert all(incarnation._fork_skipped(e) for e in met["watch_errors"]), met
     assert set(met["leaked"]) <= {"0"}, met  # the watch's lock_timeout ended with each statement's transaction
     assert met["forked"] and met["forked"][0] >= 1 and len(led.feed_forks()) == before + 1, met
     assert led.conn.execute("SELECT to_regnamespace(%s) IS NULL AS gone", (name,)).fetchone()["gone"]
@@ -971,8 +1056,92 @@ def test_drops_racing_the_watch_at_random_moments_never_deadlock(led):
         assert not met["hung"] and not met["drop_errors"], told
         assert not [e for e in met["watch_errors"] if isinstance(e, psycopg.errors.DeadlockDetected)], told
         assert set(met["leaked"]) <= {"0"}, told
-        assert met["forked"] and met["forked"][0] >= 1 and len(led.feed_forks()) == before + 1, told
+        # A batch that ended part way (a drop committed under it, `_fork_skipped`) is read again, where a jump it made
+        # is recorded and uncounted (GG-6): the record is what must be there.
+        assert met["forked"] and (met["forked"][0] >= 1 or met["watch_errors"]), told
+        assert _recorded(led) == len(led.feed_forks()) == before + 1, told
         assert led.conn.execute("SELECT to_regnamespace(%s) IS NULL AS gone", (name,)).fetchone()["gone"], told
+
+
+def test_a_ledger_dropped_after_the_watchs_statement_is_planned_leaves_the_batchs_others_forked(led):
+    """GG-5's last edge (CI, seed 157432254): a statement takes no lock on the functions it calls, so a DROP SCHEMA
+    that commits while the watch's batch waits on an earlier ledger leaves a call to a function that is gone, and
+    PostgreSQL stops the statement with an internal error (XX000, "cache lookup failed for function"), not
+    UndefinedFunction. The batch is read again one ledger at a time, as for a ledger gone before it was planned: the
+    other ledger's fork is recorded, not left with the whole batch to its next write or read."""
+    import threading
+    import time
+    from contextlib import contextmanager
+
+    from receiptdb import incarnation, pooling
+    from tests.helpers import DSN
+    doomed = Ledger.connect(schema=SCHEMA + "_dropped")
+    doomed.init_schema(reset=True)
+    name = doomed.schema()
+    doomed.close()
+    before = len(led.feed_forks())
+    postgres_started(led)
+    errors: list = []
+
+    @contextmanager
+    def connect():
+        with pooling.connect(DSN, autocommit=True) as conn:
+            try:
+                yield conn
+            except Exception as e:
+                errors.append(e)
+                raise
+    forked: list = []
+    holder = psycopg.connect(DSN)
+    watch = threading.Thread(target=lambda: forked.append(incarnation.fork_feeds(connect, [led.schema(), name])))
+    try:
+        holder.execute(f"LOCK TABLE {led.schema()}.settings IN SHARE MODE")  # the fork's record waits, the plan made
+        watch.start()
+        deadline = time.monotonic() + 10
+        waiting = ("SELECT 1 FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE NOT l.granted "
+                   "AND c.oid = %s::regclass")
+        while not led.conn.execute(waiting, (f"{led.schema()}.settings",)).fetchone():
+            assert time.monotonic() < deadline and watch.is_alive(), "the watch never waited for the settings"
+            time.sleep(0.005)
+        with psycopg.connect(DSN, autocommit=True) as conn:
+            conn.execute(f"DROP SCHEMA {name} CASCADE")  # within FORK_LOCK_MS: the watch still waits
+    finally:
+        holder.rollback()
+        holder.close()
+        watch.join(30)
+    assert isinstance(errors[0], psycopg.errors.InternalError_) and "cache lookup failed" in str(errors[0]), errors
+    assert all(isinstance(e, incarnation.GONE) for e in errors[1:]), errors  # read alone: the dropped ledger's
+    # its jump was made in the batch's statement, which ended, so read alone it is recorded and uncounted (GG-6)
+    assert forked == [0] and _recorded(led) == before + 1
+
+
+@pytest.mark.parametrize("alone", [psycopg.errors.InvalidSchemaName("gone"), psycopg.errors.LockNotAvailable("held"),
+                                   psycopg.errors.InternalError_("cache lookup failed for function 1"),
+                                   psycopg.errors.DataCorrupted("bad page")])
+def test_a_ledger_read_alone_that_fails_unexpectedly_is_a_warning(monkeypatch, caplog, alone):
+    """Fable's read of the batch's XX000: read alone, a dropped ledger answers InvalidSchemaName, so a lone XX000 (or
+    any error FORK_SKIPPED doesn't name) is a genuine internal error and a warning; a ledger gone or locked stays INFO.
+    The batch's other ledger is forked all the same."""
+    import logging
+    from contextlib import contextmanager
+
+    from receiptdb import incarnation
+
+    def fork(conn, schemas):
+        if len(schemas) > 1:
+            raise psycopg.errors.InternalError_("cache lookup failed for function 1")  # a drop under the batch
+        if schemas == ["bad"]:
+            raise alone
+        return 1
+
+    @contextmanager
+    def connect():
+        yield None
+    monkeypatch.setattr(incarnation, "_fork", fork)
+    with caplog.at_level(logging.INFO, logger="receiptdb.incarnation"):
+        assert incarnation.fork_feeds(connect, ["bad", "good"]) == 1
+    expected = "INFO" if isinstance(alone, incarnation.FORK_SKIPPED) else "WARNING"
+    assert [(r.levelname, "schema bad" in r.getMessage()) for r in caplog.records] == [(expected, True)]
 
 
 def test_the_feed_reads_in_a_schema_before_the_fork_migration(led):

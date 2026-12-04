@@ -380,3 +380,113 @@ def test_the_conversion_and_an_erasure_take_holds_and_records_in_one_order(conne
     assert not worker.is_alive() and errors == [], errors
     assert conversion.conn.execute("SELECT content_hash FROM records WHERE id = %s", (src,)).fetchone()["content_hash"] \
         .startswith("hmac1:")
+
+
+# ------------------------------------------------------------------ the first start at scale (GK-7, migration 0042)
+
+def _tombstones_and_chunks(connect, chunks: int) -> tuple[Ledger, list[str]]:
+    """A ledger written without the secret: `seed`'s erased source and its derivatives, live sources (bare content
+    digests), a dismissal-shaped record, and `chunks` plain chunks generated in SQL, which hold no hash."""
+    old = connect(None, reset=True)
+    seed(old)
+    old.erase(subject=ALICE, reason="data subject request")
+    live = [old.put_source(f"Handbook page {i}.", f"wiki://handbook/{i}", L) for i in range(5)]
+    old.conn.execute("""UPDATE records SET detected = jsonb_build_object('dismissed', jsonb_build_object('subjects',
+                               jsonb_build_object(%s::text, 'a work address'))) WHERE id = %s""",
+                     (Hasher().keyed(BOB), live[0]))
+    old.conn.execute("""INSERT INTO records (id, kind, payload, transform, trust, license, license_rank, ai_generated, pii,
+                                             origins)
+                        SELECT md5(g::text) || md5((g + 1)::text), 'chunk', 'chunk ' || g, 'chunk@1', 1, 'internal', 0,
+                               false, false, ARRAY['wiki://handbook/' || (g %% 5)]
+                        FROM generate_series(1, %s) g""", (chunks,))
+    old.conn.execute("ANALYZE records")
+    return old, live
+
+
+def test_the_conversion_reads_records_on_its_indexes_never_the_table(connect, monkeypatch):
+    """GK-7: the first start with a secret read every row of `records` twice (27 s at 20.5M records to convert one
+    tombstone). Every statement the conversion and `stale_hashes` run on `records`, explained as the planner plans it
+    over 20,000 chunks with fresh statistics, reads the table through an index: `records_hashes_idx` (0042) for the
+    URIs, subjects, origins and dismissals, `records_content_hash_idx` for the content hashes."""
+    old, _ = _tombstones_and_chunks(connect, 20_000)
+    led = connect(None)
+    led.hasher = Hasher((b"s1",))
+    seen: list[tuple[str, object]] = []
+    execute = led.conn.execute
+
+    def recording(query, params=None, **kw):
+        text = query if isinstance(query, str) else query.as_string(led.conn)
+        if " records" in text and text.lstrip().upper().startswith("SELECT"):
+            seen.append((text, params))
+        return execute(query, params, **kw)
+
+    # The oracle: the conditions as they read every row before 0042 (four tombstones, five live sources' bare digests).
+    stale = "({0} LIKE 'sha256:%%' OR ({0} ~ '^hmac[0-9]+:' AND substring({0} from '^hmac([0-9]+):')::int < 1))"
+    expected = led.conn.execute(
+        f"""SELECT count(*) AS n FROM records WHERE {stale.format('uri')}
+               OR EXISTS (SELECT 1 FROM unnest(subjects || origins) s WHERE {stale.format('s')})
+               OR jsonb_typeof(detected -> 'dismissed' -> 'subjects') = 'object'
+               OR content_hash ~ '^[0-9a-f]{{64}}$' OR {stale.format('content_hash')}""").fetchone()["n"]
+    assert expected == 9
+    monkeypatch.setattr(led.conn, "execute", recording)
+    assert led.stale_hashes()["records"] == expected
+    assert led.upgrade_hashes()["records"] == expected
+    monkeypatch.setattr(led.conn, "execute", execute)
+    reads = [(q, p) for q, p in seen if "FROM records" in q]
+    assert len(reads) >= 3, seen                       # stale_hashes' count, the conversion's two reads
+    for q, p in reads:
+        plan = "\n".join(r["QUERY PLAN"] for r in execute("EXPLAIN " + q, p))
+        assert "Seq Scan on records" not in plan, plan
+        assert "records_hashes_idx" in plan or "records_content_hash_idx" in plan, plan
+    assert led.stale_hashes() == {} and where(dump(led), "sha256:") == {}
+    old.close()
+
+
+def test_concurrent_first_starts_convert_every_row_once(connect):
+    """GK-7: several processes starting at once with a newly set secret, and a writer with it erasing meanwhile: one
+    converts, under the advisory lock, the others find the marker; no row is left in an old form, none converted twice
+    (a second layer on a converted value would no longer match its lookup)."""
+    import threading
+    old, live = _tombstones_and_chunks(connect, 2_000)
+    starts = [connect(None) for _ in range(4)]
+    writer = connect(None)
+    for led in [*starts, writer]:
+        led.hasher = Hasher((b"s1",))
+    results: list[dict] = []
+    errors: list[BaseException] = []
+    go = threading.Barrier(len(starts) + 1)
+
+    def start(led):
+        try:
+            go.wait()
+            led.init_schema()
+            results.append(led.upgrade_hashes())
+        except BaseException as e:  # noqa: BLE001 - read by the test
+            errors.append(e)
+
+    def write():
+        try:
+            go.wait()
+            writer.put_source("Carol's file.", "hr://cases/carol", {**L, "subjects": ["person:carol"]})
+            writer.erase(subject="person:carol", reason="request")
+        except BaseException as e:  # noqa: BLE001 - read by the test
+            errors.append(e)
+
+    threads = [threading.Thread(target=start, args=(led,)) for led in starts] + [threading.Thread(target=write)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=120)
+    assert errors == [] and not any(t.is_alive() for t in threads), errors
+    assert results == [{}] * len(starts)              # the init_schema of one converted; each later call finds the marker
+    led = starts[0]
+    assert led.stale_hashes() == {}
+    assert where(dump(led), "sha256:") == {} and where(dump(led), "hmac2:") == {}
+    assert led.conn.execute("SELECT value FROM settings WHERE key = 'hash_layers'").fetchone()["value"] == "1"
+    for i, rid in enumerate(live):                     # converted once: a repeat still finds its record
+        assert led.put_source(f"Handbook page {i}.", f"wiki://handbook/{i}", L) == rid
+    with pytest.raises(ErasedSourceError):
+        led.put_source(TEXT, "hr://cases/copy", L)
+    with pytest.raises(ErasedSourceError):
+        led.put_source("Carol's file.", "hr://cases/carol", L)
+    old.close()

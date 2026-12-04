@@ -831,6 +831,7 @@ def failover_cell(stack: Stack, m: dict, out: Path, progress, wait: float = 60, 
     from receiptdb.server import create_app
     stack.create_db("keys", "cell_keys", template=KEY_TEMPLATES["live"])
     os.environ["RECEIPTDB_KEYSTORE_DSN"] = stack.dsn("keys", "cell_keys")
+    os.environ["RECEIPTDB_AUTO_INDEX"] = "off"  # the restore's own timings: no background index build (GH-14's default)
     t: dict = {}
     r = stack.restore_physical("standby", None, source=STANDBY_COPY)
     t.update(standby_copy_seconds=r["copy_seconds"], standby_ready_seconds=r["ready_seconds"])
@@ -920,6 +921,7 @@ def cleancopy_server_cell(stack: Stack, m: dict, out: Path, progress, wait: floa
     from receiptdb.server import create_app
     stack.create_db("keys", "cell_keys", template=KEY_TEMPLATES["live"])
     os.environ["RECEIPTDB_KEYSTORE_DSN"] = stack.dsn("keys", "cell_keys")
+    os.environ["RECEIPTDB_AUTO_INDEX"] = "off"  # the restore's own timings: no background index build (GH-14's default)
     stack.start("ledger", "-c", "archive_mode=off", work_ro=True)
     dsn, q = stack.dsn("ledger"), rc.quote_ident(SCHEMA)
     erin = m["subjects"]["erin"]
@@ -1003,6 +1005,7 @@ def api_cell(stack: Stack, m: dict, out: Path, progress, wait: float = 60, serve
     from receiptdb.server import create_app
     stack.create_db("keys", "cell_keys", template=KEY_TEMPLATES["live"])
     os.environ["RECEIPTDB_KEYSTORE_DSN"] = stack.dsn("keys", "cell_keys")
+    os.environ["RECEIPTDB_AUTO_INDEX"] = "off"  # the restore's own timings: no background index build (GH-14's default)
     stack.start("ledger", "-c", "archive_mode=off", work_ro=True)
     dsn, q = stack.dsn("ledger"), rc.quote_ident(SCHEMA)
     obs: dict = {}

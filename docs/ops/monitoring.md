@@ -46,7 +46,25 @@ probes, the safe defaults, and the support bundle to attach to a ticket.
   `receiptdb_key_store_unavailable_total` (Enterprise crypto-shredding with a separate key store) counts the erasures
   by subject the process failed, nothing erased, because the key store didn't answer within 5 s: each was answered
   503 or left deferred to be retried, so a rising count means the key store needs looking at. With sealed vectors, one that failed after the key store had destroyed a key also brings a full rebuild of the search copy, searches answering 503 `VectorsUnavailable` meanwhile (in that process at once, every replica at its next start). The
-  operational metrics, sampled at most every 10 s so a scrape never loads the database: the
+  operational metrics, which a scrape never queries the database for: a thread of each process's own, on one direct
+  connection of its own (`RECEIPTDB_DIRECT_DSN`, or `RECEIPTDB_DSN`), samples them at start and then every 10 s
+  while the process is scraped, and a scrape serves the last sample at once, so a burst of scrapes costs the database
+  nothing. How long a process counts as scraped is learned from the gaps between its own scrapes (with several workers
+  behind one port, each is scraped only every few minutes): four times the longest recent gap, at least two minutes
+  and at most two hours, and two hours from a start until it has seen eight gaps. Unscraped for longer, the thread
+  closes its connection and runs no statement until the next scrape, which is served the sample from before the idle spell and wakes the thread to
+  refresh at once (the scrape after has the new one). `receiptdb_metrics_sample_age_seconds` is the served sample's
+  age: at most about 10 s while scraped, larger on the first scrape after an idle spell or while samples fail, and -1
+  before the first sample after a start (the operational gauges are then absent). A failed sample keeps the last one,
+  which ages, and counts in `receiptdb_metrics_sample_failures_total`. `receiptdb_metrics_sample_overdue_seconds` is how
+  far the sampler is behind its timer: 0 while it keeps up and on the first scrape after an idle spell, growing while
+  samples fail or one hangs. It is the worst of the workers behind the process's `receipt serve` address (they share
+  their samplers' state in a directory under `XDG_RUNTIME_DIR` or the temporary directory: `/tmp`, an `emptyDir` in
+  the chart; made 0700, and refused with a warning if another user owns it or others can write to it), so whichever
+  worker answers a scrape reports a stuck one. Workers started by bare `uvicorn --workers` (or gunicorn) rather than
+  `receipt serve` share nothing: each reports its own lag, and a stuck one shows only on the scrapes it answers; the chart alerts on it (`ReceiptDBMetricsSampleStale`, below), not on the age. So these gauges trail the database by up to about 10 s: a write,
+  a delivery or a chained event shows in them at the next sample, not at the next scrape. The operational metrics
+  are: the
   re-derivation queue (`receiptdb_rederive_queue_pending`, `_oldest_seconds`), the sealed vectors the
   last rebuild kept out of search because it couldn't open them (`receiptdb_sealed_vectors_kept_out`: a key store
   restored to an earlier point than the ledger; nothing is deleted, and they are added back at
@@ -65,7 +83,9 @@ probes, the safe defaults, and the support bundle to attach to a ticket.
   a receiver refused and that are no longer retried (`receiptdb_webhook_dead_letters`) and how long an endpoint has
   been failing (`receiptdb_webhook_retry_seconds`, 0 while it delivers: alert on it), the events the Enterprise
   tamper-evident chain hasn't appended yet (`receiptdb_chain_pending_events`) and how far behind it is
-  (`receiptdb_chain_lag_seconds`: alert on it, since an event isn't tamper-evident until chained), the same four for
+  (`receiptdb_chain_lag_seconds`: alert on it, since an event isn't tamper-evident until chained; and
+  `receiptdb_chain_sweep_chained_total`, the events the chainer's five-minute sweep found that its probe hadn't, which
+  stays near zero), the same four for
   each SIEM sink (`receiptdb_siem_pending_events`, `_lag_seconds`, `_dead_letters`, `_retry_seconds`, by tenant and
   sink), all per tenant, and for each answer-span sink (`receiptdb_answer_spans_*`, by sink); each Enterprise connector's
   last sync, by tenant and connector (`receiptdb_connector_success_age_seconds`, `_interval_seconds`, `_last_sync_ok`,
@@ -87,7 +107,7 @@ probes, the safe defaults, and the support bundle to attach to a ticket.
   `receiptdb_cascade_records`), the pool's cumulative wait and usage time
   (`receiptdb_db_pool_wait_seconds_total`, `_usage_seconds_total`, `_requests_total`,
   `_requests_queued_total`), requests per tenant (`receiptdb_tenant_requests_total`), background work that failed in one ledger and is tried
-  again (`receiptdb_background_failures_total` by tenant and task: `prepare`, `chain`, `index`; `unknown` for a ledger whose tenant can't be listed, such as one removed while it was being prepared), and the ledgers whose
+  again (`receiptdb_background_failures_total` by tenant and task: `prepare`, `chain`, `index`, `search_retirement`; and `receiptdb_search_retire_held_seconds` by tenant, how long taking retracted records out of what search reads has waited on a transaction left open, 0 when it isn't, with a warning in the log once an hour past ten minutes; `unknown` for a ledger whose tenant can't be listed, such as one removed while it was being prepared), and the ledgers whose
   preparation failed and waits for its retry (`receiptdb_tenants_not_ready`; `GET /v1/status` names them in
   `tenants_not_ready`, to the deployment's callers), and the new database incarnations this process saw
   (`receiptdb_database_incarnations_total`: a crash restart, failover or physical restore, each followed by the rebuild
@@ -101,7 +121,11 @@ probes, the safe defaults, and the support bundle to attach to a ticket.
   `RECEIPTDB_DSN` does (`receiptdb_database_direct_dsn_matches`: 1 yes, 0 no or failing, -1 not checked). The chart
   ships an alert on each, and on a new incarnation (below); the log says the same in words, at once and again while it
   lasts: `commits are waiting for a synchronous standby` every minute, `synchronous replication stopped` (and any
-  replication warning) every 10 minutes, `RECEIPTDB_DIRECT_DSN reaches a different database` every minute. A ledger whose rebuild another process is running isn't
+  replication warning) every 10 minutes, `RECEIPTDB_DIRECT_DSN reaches a different database` every minute. Where `pg_stat_statements` is installed in
+  ReceiptDB's database, the server also counts the extension's deallocation passes since its last reset
+  (`receiptdb_statements_deallocations_total`: each drops about 5% of `pg_stat_statements.max`; the whole database
+  server's count, read once a minute, the same in every process): rising, the setting is too small for the tenants
+  ([scaling.md](scaling.md#sizing)). Without the extension there, the counter doesn't appear. A ledger whose rebuild another process is running isn't
   counted as not ready. What a sample costs: one transaction per ledger with `jit` off (a
   compile the cost estimate switches on would cost more than the statements). The scanner gauge probes a record per
   flagged or errored verdict, so its cost grows with the `error` verdicts a detector keeps on active sources
@@ -149,6 +173,7 @@ probes, the safe defaults, and the support bundle to attach to a ticket.
   | `ReceiptDBImportOverdue` | only with `prometheusRule.importSuccessAgeSeconds` set (0, off, by default: a one-off import would alert for ever): a scheduled import's last ok run is older than that ([importing from another vector store](../guides/importing.md#importing-from-another-vector-store)) | 5 min | [imports](../runbooks/imports.md) |
   | `ReceiptDBRederiveBacklog` | only with `prometheusRule.rederiveOldestSeconds` set (0, off, by default: the queue is drained by your own worker): a derivative has waited longer than that to be rebuilt | 15 min | [rederive](../runbooks/rederive.md) |
   | `ReceiptDBCommitsWaitingForStandby` | commits have waited 10 s or more for a synchronous standby that doesn't confirm (`receiptdb_database_commits_waiting_for_standby` above 0): writes block, then answer 503; reads go on (severity critical) | 1 min | [database-failover](../runbooks/database-failover.md) |
+  | `ReceiptDBMetricsSampleStale` | a process's operational sampler is over 4 minutes behind its timer (`receiptdb_metrics_sample_overdue_seconds`, the worst of the workers behind the pod's port, so every scrape carries it): its samples fail (`receiptdb_metrics_sample_failures_total` rises, and the log says why) or one hangs, so the lag and queue gauges hold old values and their alerts can't fire | 1 min | [database-failover](../runbooks/database-failover.md) |
   | `ReceiptDBDirectDsnMismatch` | `RECEIPTDB_DIRECT_DSN` reaches another database than `RECEIPTDB_DSN`, or fails while it answers (`receiptdb_database_direct_dsn_matches` 0): delivery, exports and index builds stop or use the wrong database (severity critical) | 2 min | [database-failover](../runbooks/database-failover.md) |
   | `ReceiptDBSynchronousReplicationLost` | no standby confirms commits (`receiptdb_database_synchronous_replication` 0): with `prometheusRule.synchronousStandby` set, whenever that is so; otherwise only after a standby did in the last week (a fall back to asynchronous), since a single node and storage-level HA read 0 too | 5 min | [database-failover](../runbooks/database-failover.md) |
   | `ReceiptDBDatabaseNewIncarnation` | the database restarted after a crash, failed over or was restored (`receiptdb_database_incarnations_total` rose; severity info) | at once | [database-failover](../runbooks/database-failover.md) |
@@ -177,7 +202,29 @@ probes, the safe defaults, and the support bundle to attach to a ticket.
   balancer's health check at least that), and a startup probe on `/health`
   that gives the API's start up to ten minutes before liveness applies; the schema upgrade runs before it, in the
   `migrate` init container, which no probe times. `GET /v1/status` (authenticated) adds the schema version, record counts, the queues and the
-  caller's webhook endpoint.
+  caller's webhook endpoint. Neither scans a table, so polling them costs the same at any size. `/ready`'s index
+  check stops counting at the index's threshold (5,000 vectors). `/v1/status`'s record counts and the index's
+  `vectors`, `retired` and `to_retire` are exact counts: while the records and vectors tables are at most 16 MB each
+  call takes them (`counts`: `exact`); past that, it serves the last count a background count took (`cached`, with
+  `counted_at` and `counts_age_s`) and queues the next once that one is older than `RECEIPTDB_STATUS_COUNTS_INTERVAL`
+  (300 s). `RECEIPTDB_STATUS_COUNTS_WORKERS` (1) per server process count the queue, one tenant at a time each, on a
+  direct connection with a 60 s statement timeout and a 5 s lock timeout (the operator's `RECEIPTDB_STATEMENT_TIMEOUT`
+  and `RECEIPTDB_LOCK_TIMEOUT` where higher; each bounds one statement, and a count is two scans, so it can take
+  about two minutes), and nothing is counted while nobody polls status. Each process counts on
+  its own, so two answers from different workers or replicas can carry different `counted_at`. A count that fails is
+  reported in `counts_error` (`at`, the server process's clock in UTC, and to the deployment's callers the `error`) and queued again by the next poll a
+  minute later. Until a large ledger's first count is in, `counts` is `pending`: `records` is empty,
+  `records_estimate` and the index's `vectors` are PostgreSQL's row estimates of the records and vectors tables
+  (every model's vectors; null while PostgreSQL has no estimate), `retired` and `to_retire` are absent, and
+  `ann_index.approximate` is true. Neither status nor `/ready` waits more than 100 ms for a lock on a table or
+  index: while one is held (a search-copy rebuild's TRUNCATE of vectors, an index dropped or rebuilt, a
+  migration), the figures that need it are null (`records_estimate`, `ann_index.vectors`, `needed`,
+  `index_bytes`, a queue's figure), `ann_index.state` is `unknown` when its catalog can't be read, counts are
+  `pending` instead of counted inline, and `schema_version` is the one the process last read; both answer 200.
+  A database that doesn't answer at all (PgBouncer up with its PostgreSQL down, which holds a statement for its
+  `query_wait_timeout` and drops a cancel) makes `/ready` answer 503 within about 4 s and status within about
+  10 s: the server closes the connection it waited on, client side.
+  `receipt status` and `receipt index status --json` count when they run.
 - **No accidental open servers:** `receipt serve` refuses to listen beyond `localhost` without
   authentication (`RECEIPTDB_API_KEY`, Enterprise scoped keys or SSO).
   `RECEIPTDB_ALLOW_UNAUTHENTICATED=1` overrides this, for a trusted private network only. Such a server answers only

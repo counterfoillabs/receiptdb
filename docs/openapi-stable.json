@@ -2397,7 +2397,7 @@
         "properties": {
           "ann_index": {
             "additionalProperties": true,
-            "description": "The default schema's search index: state, needed and building (a build or a rebuild under way); when ready, its parameters, the search breadth in effect and `outgrown` (the corpus has outgrown the graph: `receipt index build --rebuild`)",
+            "description": "The default schema's search index: state, needed and building (a build or a rebuild under way); when ready, its parameters, the search breadth in effect, `outgrown` (the corpus has outgrown the graph: `receipt index build --rebuild`) and `build` (how its build went: `memory_mb` given and `needed_mb`, `cap`, `in_memory` and `spilled_after` from pgvector's notice, `serial_retry` on one core after a short /dev/shm, `seconds`; null where nobody saw the build end)",
             "title": "Ann Index",
             "type": "object"
           },
@@ -3297,6 +3297,7 @@
           },
           "ann_index": {
             "additionalProperties": true,
+            "description": "The caller's search index, as `/ready` reports the default schema's, and with a model its exact `vectors`, `retired` and `to_retire`, as of `counted_at`; while `counts` is `pending`, `vectors` is the planner's estimate of the whole vectors table (every model's; null when unknown), `retired` and `to_retire` are absent, and `approximate` is true; and this server process's background build: `queued` while it waits for the database's build turn, `last_failure` (`failures` in a row, `at`, `retry_at`: when an automatic build is tried again, `sqlstate`, and the `error` text for the deployment's callers only) until an index is there; `builder_failure` (to the deployment's callers) while the process's builder can't connect",
             "title": "Ann Index",
             "type": "object"
           },
@@ -3324,6 +3325,49 @@
             ],
             "description": "The large cascades' database-wide slots (beta): `slots` (this process's `RECEIPTDB_CASCADE_SLOTS`), `held`, `highest_held`, and `mismatch` when a slot at or over the setting is held (another process is configured with more)",
             "title": "Cascades"
+          },
+          "counted_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the counts were taken (the database's clock); null while `counts` is `pending`",
+            "title": "Counted At"
+          },
+          "counts": {
+            "default": "exact",
+            "description": "How `records` and the index's counts were taken: `exact` (counted by this call: records and vectors are at most 16 MB, or RECEIPTDB_STATUS_COUNTS_INTERVAL is 0), `cached` (a background count's, at most RECEIPTDB_STATUS_COUNTS_INTERVAL old when this call started the next) or `pending` (a large ledger's first count is under way: `records_estimate` and the index's `vectors` are the planner's estimates)",
+            "title": "Counts",
+            "type": "string"
+          },
+          "counts_age_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The counts' age in seconds when this call answered; null while `counts` is `pending`",
+            "title": "Counts Age S"
+          },
+          "counts_error": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last background count failed (`at`, by the server process's clock in UTC; to the deployment's callers, `error` too): the counts are older, or still pending; the next poll a minute later queues it again",
+            "title": "Counts Error"
           },
           "database": {
             "additionalProperties": true,
@@ -3386,9 +3430,21 @@
           },
           "records": {
             "additionalProperties": true,
-            "description": "Records by status and kind",
+            "description": "Records by status and kind, exact as of `counted_at`; empty while `counts` is `pending`",
             "title": "Records",
             "type": "object"
+          },
+          "records_estimate": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `counts` `pending` only: every record, as the planner estimates them (null when it can't yet)",
+            "title": "Records Estimate"
           },
           "schema_version": {
             "title": "Schema Version",
@@ -3900,7 +3956,7 @@
     },
     "/v1/ann-index": {
       "post": {
-        "description": "Build the search index for the caller's ledger, in the background: 202 while it's being built, 200 once\nit's `ready` with no build running and nothing left to clear. To wait for a build, poll `/v1/status` until\n`ann_index` has `state` `ready` with `building` and `leftover` both false, which is when this route answers\n200 (`building` alone is false for a moment after a 202, until the build it started holds its lock; a build\nthat failed ends with another `state` and `building` false). A rebuild, or the clearing of what an\ninterrupted one left, running elsewhere (`receipt index build`, another replica) is 202 too, with `state`\n`ready` and `building` true: search uses the index meanwhile, and nothing more is started. The build runs\nconcurrently with traffic.",
+        "description": "Build the search index for the caller's ledger, in the background: 202 while it's being built, 200 once\nit's `ready` with no build running and nothing left to clear. To wait for a build, poll `/v1/status` until\n`ann_index` has `state` `ready` with `building` and `leftover` both false, which is when this route answers\n200 (`building` alone is false for a moment after a 202, until the build it started holds its lock, and for\nas long as `ann_index` says `queued`: the servers build one index at a time in the database, so a build waits\nits turn behind another ledger's; a build that failed ends with another `state`, `building` false and\n`last_failure` saying why). A rebuild, or the clearing of what an\ninterrupted one left, running elsewhere (`receipt index build`, another replica) is 202 too, with `state`\n`ready` and `building` true: search uses the index meanwhile, and nothing more is started. The build runs\nconcurrently with traffic.",
         "operationId": "ann_index_v1_ann_index_post",
         "parameters": [
           {

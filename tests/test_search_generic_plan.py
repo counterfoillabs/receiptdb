@@ -134,7 +134,7 @@ def explained(led):
 
 
 def search_plans(notices):
-    return [n for n in notices if SEARCH in n]
+    return [n for n in notices if SEARCH in n or "readable AS MATERIALIZED" in n]  # the exact path joins its valid rows
 
 
 def prepared(led):
@@ -160,9 +160,17 @@ def test_the_generic_plan_keeps_each_shapes_path(led, monkeypatch, shape):
     last = plans[-1]
     if path == "index":
         assert "Index Scan using ann_" in last and "Order By: ((embedding)::halfvec(64) <=> ($" in last, last
+        if shape == "reads everything":
+            # k's bucket in the text, k a parameter outside it, the outer order an SQL guarantee that costs no sort
+            assert "LIMIT 10) s ORDER BY s.distance LIMIT $" in last, last
+        else:
+            # Relaxed order for a caller whose access or filters leave rows out: the bucket's rows materialized, then
+            # re-ranked by exact distance, a real Sort over the CTE's few rows and nothing else (10M profile 2)
+            assert "LIMIT 10) SELECT * FROM s ORDER BY s.distance + 0" in last, last
+            head, sep, rerank = last.partition("\n  ->  Sort")
+            assert sep and "CTE Scan on s" in rerank and "Sort Key: ((s.distance + " in rerank, last
+            last = head
         assert "Seq Scan on vectors" not in last and "Sort Key" not in last and "Hash Join" not in last, last
-        # k's bucket in the text, k itself a parameter outside it, the outer order an SQL guarantee that costs no sort
-        assert "LIMIT 10) s ORDER BY s.distance LIMIT $" in last, last
         assert not re.search(r"(^|->  )(Incremental )?Sort ", last, re.M), last  # no Sort node, inner or outer
         # the plan is costed by the inner literal: at most ten rows (fewer where the filters are estimated to pass
         # fewer, `meta`), not a tenth of the table; the outer LIMIT's parameter is costed within those
@@ -415,8 +423,8 @@ def test_many_ks_keep_the_prepared_statements_bounded_and_the_rows_the_same(led,
     fetched = []  # (k, rows the search statement returned to the client)
     orig = Ledger._ann_rows
 
-    def spy(self, statement, params, ef):
-        rows = orig(self, statement, params, ef)
+    def spy(self, statement, params, ef, **kw):
+        rows = orig(self, statement, params, ef, **kw)
         fetched.append((params["k"], len(rows)))
         return rows
     monkeypatch.setattr(Ledger, "_ann_rows", spy)
@@ -522,12 +530,12 @@ def test_the_outer_order_costs_no_sort_with_enable_sort_on(led, monkeypatch):
     """The outer `ORDER BY s.distance` is satisfied by the subquery's order: with the search's `enable_sort = off`
     turned back on, the generic plan still has no Sort node, and the rows are the same as with the switch off."""
     switches(monkeypatch, fewer=True, generic=False)
-    off = hits(led, "reads most", k=7)
+    off = hits(led, "reads everything", k=7)  # strict order: a restricted caller's relaxed form re-ranks with a Sort
     monkeypatch.setattr(ledger_mod, "ANN_SETTINGS_GENERIC",
                         ledger_mod.ANN_SETTINGS_GENERIC.replace("'enable_sort', 'off'", "'enable_sort', 'on'"))
     switches(monkeypatch, fewer=True, generic=True)
     with explained(led) as notices:
-        on = hits(led, "reads most", k=7)
+        on = hits(led, "reads everything", k=7)
     last = search_plans(notices)[-1]
     assert "Index Scan using ann_" in last and "ORDER BY s.distance LIMIT $" in last, last
     assert not re.search(r"(^|->  )(Incremental )?Sort ", last, re.M), last

@@ -131,7 +131,7 @@ LEDGER: dict[str, str] = {
         "place_retention_requirement", "retention_requirements", "retention_requirement",
         "retire_retention_requirement", "complete_deferred_erasures", "subject_candidates", "promote_candidate",
         "dismiss_detection", "pii_scan", "rescreen", "archive_events", "claim_askers", "seal_vectors",
-        "mark_content_sealed", "backfill", "cutover")},
+        "mark_content_sealed", "backfill", "cutover", "retire_for_search")},
 }
 
 

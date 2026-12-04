@@ -495,14 +495,17 @@ def test_prompt_guard_without_its_extra_says_how_to_install_it(monkeypatch):
 
 def test_prompt_guard_segments_with_a_real_tokenizer_and_model(monkeypatch):
     """The code path the gated weights take, on a tiny random DeBERTa-v2 (Prompt Guard 2's architecture): segments
-    cover the whole text and stop at max_segments. Runs where transformers is installed and the model is reachable."""
+    cover the whole text and stop at max_segments. Runs where transformers is installed and the model is reachable.
+    Loaded from the cache by its path, never downloaded under this test's timeout in CI (tests/models.py)."""
     pytest.importorskip("transformers")
     pytest.importorskip("torch")
+    from tests import models
     monkeypatch.setenv("DISABLE_SAFETENSORS_CONVERSION", "1")  # the test model has .bin weights: no background thread
     try:
-        pg = PromptGuard("hf-internal-testing/tiny-random-DebertaV2ForSequenceClassification", max_segments=8, batch_size=3)
-    except OSError:
-        pytest.skip("the tiny test model isn't reachable")
+        path = models.cached() or models.fetch(attempts=1, timeout=60.0)
+    except models.Unreachable as e:  # only a Hub out of reach skips; a revision gone or a broken install fails
+        pytest.skip(f"the tiny test model isn't reachable: not cached, and {e}")  # models.UNREACHABLE, said why
+    pg = PromptGuard(path, max_segments=8, batch_size=3)
     assert pg.scan("hello world", "u", None).detail["segments"] == 1
     v = pg.scan("word " * 1500, "u", None)                                  # 510 tokens a segment, 64 overlapping
     assert v.detail["segments"] == 4 and 0 <= v.score <= 1

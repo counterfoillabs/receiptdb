@@ -1,12 +1,14 @@
 """HNSW (approximate) search path: same results as exact search, and filters never starve results."""
 
 import json
+import re
 import time
 
 import psycopg
 import pytest
 
 from receiptdb import HashEmbedder, Ledger, Policy
+from receiptdb.annbuild import unknown_build
 from tests.helpers import SELF_CANCELLED
 
 EMB = HashEmbedder("hash-bow@v1", dim=256)
@@ -55,13 +57,13 @@ def test_status_changes_are_respected_by_ann(led):
 
 def test_index_parameters_are_chosen_from_corpus_size(led):
     params = led.create_ann_index(EMB.model, EMB.dim)
-    assert (params["m"], params["ef_construction"], params["ef_search"]) == (16, 64, 100)   # small corpus
+    assert (params["m"], params["ef_construction"], params["ef_search"]) == (16, 128, 100)  # small corpus (GH-20)
     assert led.ann_index_state()["ef_search"] == 100
     led.ann_ef_search = 250                                                                # explicit override wins
     assert led.ann_index_state()["ef_search"] == 250
 
 
-def test_a_selective_filter_still_returns_k_results(led):
+def test_a_selective_filter_still_returns_k_results(led, monkeypatch):
     """pgvector stops an index scan after hnsw.max_scan_tuples candidates; a caller who can read only
     a few records must still get every one of them, not a silently short list."""
     led.relabel("doc://3", {"readers": ["group:rare"]}, reason="restricted")
@@ -69,7 +71,8 @@ def test_a_selective_filter_still_returns_k_results(led):
         if s != 3:
             led.relabel(f"doc://{s}", {"readers": ["group:other"]}, reason="restricted")
     led.create_ann_index(EMB.model, 256)
-    led.conn.execute("SET hnsw.max_scan_tuples = 20")  # make the index give up early, like a big corpus would
+    import receiptdb.ledger as ledger_mod
+    monkeypatch.setattr(ledger_mod, "ANN_MAX_SCAN_TUPLES", 20)  # make the index give up early, like a big corpus would
     led.conn.execute("SET enable_seqscan = off")        # and use it at all, on this small table
     led.ann_ef_search = 10                              # (the limit is checked between batches of ef)
     hits = led.search("topic17 words", EMB, Policy(principals=("group:rare",)), k=10)
@@ -106,7 +109,11 @@ def test_ann_search_uses_the_index_even_with_stale_statistics(led, monkeypatch):
     query, params = captured[0]
     # Through the search's own helper (M5-37): the settings reach the EXPLAIN the way they reach the search.
     plan = "\n".join(r["QUERY PLAN"] for r in led._ann_rows("EXPLAIN " + query, params, 100))
-    assert "Index Scan using ann_" in plan and "Sort" not in plan, plan
+    assert "Index Scan using ann_" in plan, plan
+    # No sort of the vectors: the only Sort is the relaxed form's re-rank of the k rows (an anonymous caller's
+    # access leaves rows out), over the materialized CTE, never under the index scan.
+    sorts = re.findall(r"(?:Incremental )?Sort  ", plan)
+    assert len(sorts) <= 1 and (not sorts or ("Sort Key: ((s.distance + " in plan and "CTE Scan on s" in plan)), plan
 
 
 def test_ann_settings_end_with_the_search_even_inside_the_callers_transaction(led):
@@ -199,10 +206,10 @@ def test_a_tenants_ann_ef_reaches_its_search(indexed, monkeypatch):
         seen = []
         orig = Ledger._ann_rows
 
-        def spy(self, statement, params, ef):
+        def spy(self, statement, params, ef, **kw):
             [row] = orig(self, "SELECT current_setting('hnsw.ef_search') AS ef", {}, ef)
             seen.append((self.schema(), row["ef"]))
-            return orig(self, statement, params, ef)
+            return orig(self, statement, params, ef, **kw)
         monkeypatch.setattr(Ledger, "_ann_rows", spy)
         assert tenant.search_vector(EMB.embed("topic 3"), EMB.model, Policy(), 5)
         assert indexed.search_vector(EMB.embed("topic 3"), EMB.model, Policy(), 5)
@@ -388,20 +395,28 @@ def test_a_slow_exact_search_is_logged_and_reported(led, caplog, monkeypatch):
 
 def test_a_build_gets_the_memory_its_graph_needs_up_to_the_setting(led, monkeypatch):
     """Issue P-3: every build path left maintenance_work_mem at the server's (64 MB on stock Postgres), where
-    a 1M-vector graph doesn't fit: 26 min against 4-6 min at 2 GB."""
-    server_kb = int(led.conn.execute("SELECT setting FROM pg_settings WHERE name = 'maintenance_work_mem'").fetchone()["setting"])
+    a 1M-vector graph doesn't fit: 26 min against 4-6 min at 2 GB. GH-7: the need is pgvector's own allocation (1,738
+    bytes a vector at 384 dimensions and m=24 on one core), plus 5% and 64 MB, and the ask is
+    min(need, max(cap, server's)): never more than the need, never less than the server's where the graph needs it."""
+    server_mb = int(led.conn.execute("SELECT setting FROM pg_settings WHERE name = 'maintenance_work_mem'").fetchone()["setting"]) // 1024
     monkeypatch.setenv("RECEIPTDB_INDEX_BUILD_MEMORY_MB", "2048")
-    assert led._build_memory(2_000_000, 384, 24) == "2048MB"                 # capped by the setting
-    assert led._build_memory(1_000_000, 384, 24) == "1496MB"                 # 16-bit values: 1,214 MB measured at 1M
-    assert led._build_memory(200_000, 384, 16) == f"{int(200_000 * (2 * 384 + 16 * 16 + 100) * 1.2 / 2**20) + 64}MB"
-    monkeypatch.setenv("RECEIPTDB_INDEX_BUILD_MEMORY_MB", str(server_kb // 1024))
-    assert led._build_memory(1_000_000, 384, 24) is None                      # never below the server's own
+    assert led._build_memory(2_000_000, 384, 24) == {"memory": "2048MB", "needed_mb": 3544, "cap": "setting",
+                                                     "server_mb": server_mb}       # capped by the setting
+    assert led._build_memory(1_000_000, 384, 24)["memory"] == "1804MB"           # the need (1,496 before GH-7: 13.5% short)
+    led.conn.execute("SET maintenance_work_mem = '512MB'")                       # a server setting above the need...
+    assert led._build_memory(200_000, 384, 16)["memory"] == "360MB"              # ...asks the need, not the setting
+    monkeypatch.setenv("RECEIPTDB_INDEX_BUILD_MEMORY_MB", "256")                 # above the cap, below the need:
+    assert led._build_memory(1_000_000, 384, 24) == {"memory": "512MB", "needed_mb": 1804, "cap": "server",
+                                                     "server_mb": 512}             # the server's own
     monkeypatch.setenv("RECEIPTDB_INDEX_BUILD_MEMORY_MB", "0")
-    assert led._build_memory(1_000_000, 384, 24) is None                      # 0: leave the server's
+    assert led._build_memory(1_000_000, 384, 24)["memory"] is None               # 0: leave the server's
+    assert led._build_memory(10, 384, 16, "1GB")["cap"] == "caller"
+    led.conn.execute("RESET maintenance_work_mem")
     monkeypatch.setenv("RECEIPTDB_INDEX_BUILD_MEMORY_MB", "2048")
     out = led.create_ann_index(EMB.model, EMB.dim)
-    assert out["state"] == "ready" and out["maintenance_work_mem"] == led._build_memory(200, EMB.dim, 16)
-    assert led.conn.execute("SHOW maintenance_work_mem").fetchone()["maintenance_work_mem"] == f"{server_kb // 1024}MB"  # reset after
+    assert out["state"] == "ready" and out["maintenance_work_mem"] == led._build_memory(200, EMB.dim, 16)["memory"]
+    assert out["build"]["in_memory"] is True and out["build"]["cap"] == "setting" and not out["build"]["serial_retry"]
+    assert led.conn.execute("SHOW maintenance_work_mem").fetchone()["maintenance_work_mem"] == f"{server_mb}MB"  # put back after
 
 
 @pytest.mark.parametrize("concurrently", [True, False])
@@ -476,9 +491,9 @@ def _searched_ef(led, monkeypatch, model: str = EMB.model) -> list[int]:
     seen: list[int] = []
     orig = Ledger._ann_rows
 
-    def spy(self, statement, params, ef):
+    def spy(self, statement, params, ef, **kw):
         seen.append(ef)
-        return orig(self, statement, params, ef)
+        return orig(self, statement, params, ef, **kw)
     monkeypatch.setattr(Ledger, "_ann_rows", spy)
     led.search_vector([0.5] * EMB.dim, model, Policy(), 5, side_index=model != EMB.model)
     monkeypatch.setattr(Ledger, "_ann_rows", orig)
@@ -488,7 +503,7 @@ def _searched_ef(led, monkeypatch, model: str = EMB.model) -> list[int]:
 def test_the_breadth_follows_the_corpus_at_analyze_without_a_rebuild(grown, monkeypatch, caplog):
     led = grown
     built = led.create_ann_index(EMB.model)                                      # 200 vectors: the small pick
-    assert (built["m"], built["ef_construction"], built["ef_search"]) == (16, 64, 100)
+    assert (built["m"], built["ef_construction"], built["ef_search"]) == (16, 128, 100)
     assert _setting(led, f"ann_ef:{EMB.model}") is None                           # the pick is not stored as a setting
     assert json.loads(_setting(led, f"ann_built:{EMB.model}"))["vectors"] == 200
     oid = _index_oid(led)
@@ -502,7 +517,7 @@ def test_the_breadth_follows_the_corpus_at_analyze_without_a_rebuild(grown, monk
         state = led.ann_index_state()
     assert (state["ef_search"], state["ef_source"]) == (400, "corpus")
     assert state["outgrown"] and state["built_vectors"] == 200 and state["vectors_estimate"] == 500
-    assert (state["m"], state["ef_construction"]) == (16, 64)
+    assert (state["m"], state["ef_construction"]) == (16, 128)
     assert _index_oid(led) == oid                                                 # nothing rebuilt
     changed = [r for r in caplog.records if "search breadth" in r.getMessage()]
     assert len(changed) == 1 and "400" in changed[0].getMessage()                 # once per change, not per search
@@ -639,10 +654,47 @@ def test_index_build_leaves_an_outgrown_index_and_names_the_rebuild(grown, capsy
 
 
 def test_the_large_pick():
-    """The parameters the corpus's size picks either side of ANN_LARGE_ROWS (ef_construction 256: Joel, 2026-11-04)."""
+    """The parameters the corpus's size picks either side of ANN_LARGE_ROWS (ef_construction 256 from 500k: Joel,
+    2026-11-04; 128 below: GH-20, Joel, 2026-12-04)."""
     from receiptdb.ledger import ANN_LARGE_ROWS, _ann_pick
-    assert _ann_pick(ANN_LARGE_ROWS) == (24, 256, 400)
-    assert _ann_pick(ANN_LARGE_ROWS - 1) == (16, 64, 100)
+    assert ANN_LARGE_ROWS == 500_000
+    assert _ann_pick(499_999) == (16, 128, 100)
+    assert _ann_pick(500_000) == (24, 256, 400)
+    assert _ann_pick(0) == (16, 128, 100) and _ann_pick(10_000_000) == (24, 256, 400)
+
+
+@pytest.mark.parametrize("how", ["concurrently", "not_concurrently", "in_transaction"])
+def test_an_index_built_at_the_earlier_small_pick_is_left_alone(grown, monkeypatch, capsys, how):
+    """GH-20 changes the pick, not indexes already built: one built at the earlier small pick (16, 64), nobody's
+    choice, stays as it is through a build that names nothing (concurrently, not, or inside a transaction),
+    `receipt index build` and the status, which report the graph it was built with. Rebuilding it is GH-18's."""
+    import receiptdb.ledger as ledger_mod
+    from receiptdb import cli
+    led = grown
+    pick = ledger_mod._ann_pick
+    monkeypatch.setattr(ledger_mod, "_ann_pick", lambda rows: (16, 64, 100) if rows < ledger_mod.ANN_LARGE_ROWS else pick(rows))
+    built = led.create_ann_index(EMB.model)                                      # 200 vectors, before GH-20
+    assert (built["m"], built["ef_construction"]) == (16, 64)
+    monkeypatch.setattr(ledger_mod, "_ann_pick", pick)
+    oid = _index_oid(led)
+    if how == "in_transaction":
+        with led.conn.transaction():
+            again = led.create_ann_index(EMB.model)                              # names nothing: keeps it
+    else:
+        again = led.create_ann_index(EMB.model, concurrently=how == "concurrently")
+    assert (again["state"], again["m"], again["ef_construction"]) == ("ready", 16, 64) and _index_oid(led) == oid
+    assert not again["replaced"] and not again["adopted"]
+    state = led.ann_index_state()
+    assert (state["state"], state["m"], state["ef_construction"], state["outgrown"]) == ("ready", 16, 64, False)
+    capsys.readouterr()
+    cli.main(["--schema", led.schema(), "index", "build"])
+    out = capsys.readouterr().out
+    assert "index is ready" in out and "built the" not in out and "ef_construction=128" not in out, out
+    cli.main(["--schema", led.schema(), "index", "build", "--json"])
+    said = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert (said["state"], said["m"], said["ef_construction"]) == ("ready", 16, 64), said
+    assert _index_oid(led) == oid
+    assert json.loads(_setting(led, f"ann_built:{EMB.model}"))["ef_construction"] == 64
 
 
 def test_config_check_warns_of_an_outgrown_index(grown, capsys, monkeypatch):
@@ -676,8 +728,11 @@ def test_index_build_taking_over_a_failed_build_keeps_the_operators_flags(grown,
     """When another process's build was running and then failed, ours replaces its leftover with the same flags."""
     from receiptdb import cli
     led = grown
-    states = iter([{"model": EMB.model, "state": "missing", "needed": True, "leftover": False, "building": False},
-                   {"model": EMB.model, "state": "invalid", "needed": True, "leftover": False, "building": False}])
+    missing = {"model": EMB.model, "state": "missing", "needed": True, "leftover": False, "building": False}
+    invalid = {**missing, "state": "invalid"}
+    # read at the start, again once the build turn is the command's (GH-14), after the other build ended, and again
+    # in the turn before the build that takes over
+    states = iter([missing, missing, invalid, invalid])
     calls: list[dict] = []
 
     def fake_create(self, model, dim=None, **kw):
@@ -734,7 +789,8 @@ def test_a_valid_index_no_build_recorded_is_not_ready_and_the_next_build_adopts_
     assert _index_oid(led) == oid                                              # kept, not built again
     assert _setting(led, f"ann_dim:{EMB.model}") == str(EMB.dim)
     assert json.loads(_setting(led, f"ann_built:{EMB.model}")) == {
-        "vectors": 200, "m": 8, "ef_construction": 40, "m_chosen": False, "ef_search_chosen": False}
+        "vectors": 200, "m": 8, "ef_construction": 40, "m_chosen": False, "ef_search_chosen": False,
+        "build": unknown_build()}                                   # nobody saw that build end: in_memory null (GH-7)
     state = led.ann_index_state()
     assert state["state"] == "ready" and (state["m"], state["ef_construction"]) == (8, 40)
     assert len(_searched_ef(led, monkeypatch)) == 1                            # the index
@@ -912,7 +968,7 @@ def _ann_indexes(led) -> list[str]:
 
 @pytest.mark.parametrize("in_transaction", [False, True])
 def test_a_finished_replacement_left_by_a_dead_rebuild_takes_the_name(led, monkeypatch, in_transaction):
-    led.create_ann_index(EMB.model)                                            # m=16, ef_construction=64
+    led.create_ann_index(EMB.model)                                            # m=16, ef_construction=128
     old = _index_oid(led)
     left = _beside(led, "_next")
     state = led.ann_index_state()
@@ -929,7 +985,8 @@ def test_a_finished_replacement_left_by_a_dead_rebuild_takes_the_name(led, monke
     assert _ann_indexes(led) == [ann_name(EMB.model)]                          # the old one is gone
     assert led.conn.execute("SELECT 1 FROM pg_class WHERE oid = %s", (old,)).fetchone() is None
     assert json.loads(_setting(led, f"ann_built:{EMB.model}")) == {
-        "vectors": 200, "m": 8, "ef_construction": 40, "m_chosen": False, "ef_search_chosen": False}
+        "vectors": 200, "m": 8, "ef_construction": 40, "m_chosen": False, "ef_search_chosen": False,
+        "build": unknown_build()}                                   # nobody saw that build end: in_memory null (GH-7)
     state = led.ann_index_state()
     assert state["state"] == "ready" and not state["leftover"] and state["m"] == 8
     assert len(_searched_ef(led, monkeypatch)) == 1 and len(led.search("topic3 item4", EMB, k=10)) == 10

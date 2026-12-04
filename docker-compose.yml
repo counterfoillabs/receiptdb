@@ -7,6 +7,9 @@ services:
       POSTGRES_DB: receipt
     ports:
       - "127.0.0.1:54329:5432"
+    # Two-phase commit, for GH-12's watermark test (tests/test_search_retired.py); a running stack takes it at its
+    # next `docker compose up -d`.
+    command: ["postgres", "-c", "max_prepared_transactions=10"]
     # Parallel HNSW index builds use dynamic shared memory; Docker's default /dev/shm is only 64 MB.
     shm_size: 2gb
     volumes:

@@ -115,12 +115,22 @@ status, the method, the route's template (never the raw path), the refusal's tex
 access log line for that request ID has the client's address, which the event leaves out. A refusal by a known key
 or user is recorded in its tenant, by it; one before the caller is known (a bad key, a token that doesn't verify)
 in the default schema. A sign-in refused for a provisioned user (deactivated, not in the tenant) is by that user.
-At most `RECEIPTDB_DENIALS_PER_MINUTE` (60) are recorded per schema and process each minute; past that they are
-counted in `receiptdb_access_denials_total`, and the next one recorded says how many were not (`suppressed`). Denials
-are in the audit log (`receipt events --all`), not in the change feed or webhooks.
-That cap is per process, and the caller who fills it needn't be anyone: a flood of bad keys at the default records
-up to 86,400 events a day in the default schema for each server process (eight replicas: about 690,000), each a row
-of the permanent log (a chained one with Enterprise) that archiving can't remove for 183 days. Lower
+At most `RECEIPTDB_DENIALS_PER_MINUTE` (60) are recorded per schema and process each minute, and a refusal before
+the caller is known is limited by the client's address as well (the connection's peer, or the client a proxy in
+`RECEIPTDB_FORWARDED_ALLOW_IPS` forwards), and by the presented key's ID (`rdb_<id>`) when there is one: each keeps
+the same burst, then refills one a minute, and an event takes a token from both. So one stale client (a removed
+tenant's, say, calling every second) records its burst and then one event a minute, not one a second, and a client
+that changes the key ID on each request from one address records no more. Past a limit a denial is counted in
+`receiptdb_access_denials_total`, and the next one recorded for the same address (for a known caller, the same
+schema) says how many were not (`suppressed`): every denial is either an event or in exactly one such count. Denials
+are in the audit log (`receipt events --all`), not in the change feed or webhooks. The server's log says when
+suppression starts in a schema, then at most once a minute how many it counted, and the last count after a quiet
+minute or at shutdown.
+The per-schema cap is per process, and callers from many addresses can fill it: a flood of bad keys from many
+addresses records up to 86,400 events a day in the default schema for each server process (eight replicas: about
+690,000), each a row of the permanent log (a chained one with Enterprise) that archiving can't remove for 183 days.
+Behind a proxy that isn't trusted to forward the client's address, every caller without a key shares the proxy's.
+Lower
 `RECEIPTDB_DENIALS_PER_MINUTE` if your log's size matters more than each denial's detail (the metric counts every
 one whatever it is), and rate-limit unauthenticated requests in front of the server.
 

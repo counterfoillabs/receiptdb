@@ -417,11 +417,23 @@ export interface ScimToken {
 
 export interface AnnIndexState {
   model: string | null;
-  state: "none" | "missing" | "building" | "invalid" | "ready";
-  needed: boolean;
+  /** "unknown" when /v1/status or /ready couldn't read the index's catalog without waiting for a lock (a TRUNCATE of
+   *  vectors, an index dropped or rebuilt, a migration): it never waits more than 100 ms for one. */
+  state: "none" | "missing" | "building" | "invalid" | "ready" | "unknown";
+  /** null when it can't be read without waiting for a lock (see `state`). */
+  needed: boolean | null;
   threshold: number;
   dim?: number | null;
-  vectors?: number;
+  /** The model's vectors, exact as of the status's `countedAt`; while its `counts` is "pending", the planner's estimate
+   *  of the whole vectors table (every model's; null when unknown), with `retired` and `to_retire` absent. */
+  vectors?: number | null;
+  /** Vectors retired (out of the index), and those `receipt index prune` would retire: exact, as `vectors`. */
+  retired?: number;
+  to_retire?: number;
+  /** True while the status's `counts` is "pending": `vectors` is an estimate. */
+  approximate?: boolean;
+  /** A ready index's size on disk in bytes (/v1/status); null while it is locked (rebuilt or dropped). */
+  index_bytes?: number | null;
   /** An interrupted rebuild left an index beside the model's, and no build is running to clear it. */
   leftover?: boolean;
   /** A build holds the model's build lock: with `state` "ready", a rebuild (or the clearing of a leftover) under way. */
@@ -546,13 +558,23 @@ export class ReceiptClient {
   }
 
   /** Record counts, the active embedding model, and its search index (`annIndex.state`: "none", "missing",
-   *  "building", "invalid" or "ready"; `needed` when it's missing and the corpus is big enough to need it; `building`
-   *  while a build or a rebuild runs, "ready" included). */
+   *  "building", "invalid", "ready" or "unknown" while its catalog is locked; `needed` (null while locked) when it's missing and the corpus is big enough to need it; `building`
+   *  while a build or a rebuild runs, "ready" included). The counts are exact as of `countedAt` (`counts`: "exact",
+   *  counted by this call, or "cached", a background count's past 16 MB of records or vectors, `countsAgeS` old);
+   *  "pending" while a large ledger's first count runs: `records` empty, `recordsEstimate` the planner's estimate;
+   *  `countsError` when the last background count failed. */
   async status(): Promise<{ records: Record<Status, Record<string, number>>; activeEmbeddingModel: string | null;
-                            annIndex: AnnIndexState }> {
+                            annIndex: AnnIndexState; counts: "exact" | "cached" | "pending"; countedAt: string | null;
+                            countsAgeS: number | null; recordsEstimate: number | null;
+                            countsError: { at: string; error?: string } | null }> {
     const r = await this.request<{ records: Record<Status, Record<string, number>>; active_embedding_model: string | null;
-                                   ann_index: AnnIndexState }>("GET", "/v1/status");
-    return { records: r.records, activeEmbeddingModel: r.active_embedding_model, annIndex: r.ann_index };
+                                   ann_index: AnnIndexState; counts?: "exact" | "cached" | "pending";
+                                   counted_at?: string | null; counts_age_s?: number | null;
+                                   records_estimate?: number | null;
+                                   counts_error?: { at: string; error?: string } | null }>("GET", "/v1/status");
+    return { records: r.records, activeEmbeddingModel: r.active_embedding_model, annIndex: r.ann_index,
+             counts: r.counts ?? "exact", countedAt: r.counted_at ?? null, countsAgeS: r.counts_age_s ?? null,
+             recordsEstimate: r.records_estimate ?? null, countsError: r.counts_error ?? null };
   }
 
   /** Who the caller is: its scopes, its tenant (null: the default schema), a signed-in user's name, a key's ID, whether

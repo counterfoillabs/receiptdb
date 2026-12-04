@@ -28,12 +28,14 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
 
+from . import annbuild
 from . import config
 from . import tracing
 from .embedders import Embedder
 from .hashing import Hasher, sha256_hex
 from . import migrate
 from . import pooling
+from .columns import RECORDS, RECORDS_SQL, columns, select_sql
 from . import scanners as scanners_mod
 from .labels import (
     COMMERCIAL_MAX_RANK,
@@ -491,6 +493,27 @@ _CASCADE_WALK_PLAIN_SQL = """
 CASCADE_PLAIN_SHARE = 4  # a cascade known to reach a quarter of `records` or more walks by plain joins
 
 
+def _row_estimate(reltuples: float, live: int | None, nbytes: int, block: int = 8192) -> int | None:
+    """One table's rows for /v1/status's pending counts (GH-16), never 0 for a table with rows: `reltuples` when
+    positive (rounded up: VACUUM's extrapolation can leave a fraction under 1), else `n_live_tup` when positive (a
+    table ANALYZEd empty and loaded since says 0 in `reltuples`), else None, unknown; 0 only for a table with no pages
+    (no rows, committed or not: exact, whatever the statistics say). Either statistic is capped by the most rows the
+    table's pages can hold: after a TRUNCATE (`_truncate_vectors`) `n_live_tup` keeps the old table's count until the
+    truncating backend's counts arrive, and a statistic read before a shrink outlives it. Both lag the table (an
+    autoanalyze mid-load; each backend's counts reach `n_live_tup` at most once a second), so a positive estimate can
+    be below the rows present: it is an estimate, and `approximate` says so."""
+    if nbytes == 0:
+        return 0
+    # a heap page holds at most (block - 24 header bytes) / (24 tuple-header bytes + a 4-byte line pointer) tuples:
+    # PostgreSQL's MaxHeapTuplesPerPage, 291 at 8 kB
+    most = -(-nbytes // block) * ((block - 24) // 28)
+    if reltuples > 0:
+        return min(math.ceil(reltuples), most)
+    if (live or 0) > 0:
+        return min(int(live), most)
+    return None
+
+
 def _plain_walk(seeds: float, reached: int, ledger_records: float) -> bool:
     """Whether a walk known to reach `max(seeds, reached)` records of a ledger of about `ledger_records`
     (`pg_class.reltuples`; 0 when unknown, and then by key) joins plainly: from a quarter of the ledger
@@ -826,6 +849,19 @@ class ErasureCertificate:
         return body
 
 
+def _validity_where(policy: Policy, alias: str, params: dict) -> list[str]:
+    """The policy's validity windows over the records aliased `alias`: none with include_expired."""
+    if policy.include_expired:
+        return []
+    # One clock (M1-22, issue hunt H-010): without as_of, validity is judged by the database's now(),
+    # the clock every status time is stamped with, never this process's.
+    at = "%(as_of)s" if policy.as_of is not None else "now()"
+    if policy.as_of is not None:
+        params["as_of"] = policy.as_of
+    return [f"({alias}.valid_from IS NULL OR {alias}.valid_from <= {at})",
+            f"({alias}.valid_to IS NULL OR {alias}.valid_to > {at})"]
+
+
 def _label_where(policy: Policy, alias: str, params: dict, prefilter: bool = False, indexable: bool = True) -> list[str]:
     """The policy's label, validity and access filters over the records aliased `alias`."""
     where = [f"{alias}.trust >= %(min_trust)s"]
@@ -839,14 +875,7 @@ def _label_where(policy: Policy, alias: str, params: dict, prefilter: bool = Fal
         where.append(f"NOT {alias}.ai_generated")
     if not policy.allow_unknown_provenance:
         where.append(f"NOT {alias}.unknown_provenance")
-    if not policy.include_expired:
-        # One clock (M1-22, issue hunt H-010): without as_of, validity is judged by the database's now(),
-        # the clock every status time is stamped with, never this process's.
-        at = "%(as_of)s" if policy.as_of is not None else "now()"
-        where.append(f"({alias}.valid_from IS NULL OR {alias}.valid_from <= {at})")
-        where.append(f"({alias}.valid_to IS NULL OR {alias}.valid_to > {at})")
-        if policy.as_of is not None:
-            params["as_of"] = policy.as_of
+    where += _validity_where(policy, alias, params)
     if policy.destination:
         params["destinations"] = destinations(policy.destination)
         where.append(f"NOT EXISTS (SELECT 1 FROM jsonb_array_elements({alias}.egress) c "
@@ -873,33 +902,63 @@ def _active_where(policy: Policy, alias: str, params: dict) -> str:
 def _search_where(policy: Policy, meta: dict | None, params: dict, prefilter: bool = False) -> list[str]:
     """Search filters over an embedding `e` (whose labels are inherited) and the passage `p` it embeds.
     Shared by vector and keyword search, so both apply exactly the same policy."""
-    where = [_active_where(policy, "e", params), _active_where(policy, "p", params)]
+    return ([_active_where(policy, "e", params)] + _passage_where(policy, meta, params)
+            + _label_where(policy, "e", params, prefilter))
+
+
+def _passage_where(policy: Policy, meta: dict | None, params: dict) -> list[str]:
+    """`_search_where`'s filters on the passage `p`: its status, kind and `meta`."""
+    where = [_active_where(policy, "p", params)]
     if policy.kinds:
         where.append("p.kind = ANY(%(kinds)s)")
         params["kinds"] = list(policy.kinds)
     if meta:
         where.append("p.meta @> %(meta)s::jsonb AND p.meta <> '{}'::jsonb")  # the second: records_meta_idx is partial
         params["meta"] = json.dumps(meta)
-    return where + _label_where(policy, "e", params, prefilter)
+    return where
 
 
-def _selectivity_count(policy: Policy, model: str, meta: dict | None) -> tuple[str, dict]:
+# The rows the caller's access matches that a filter-first search examines when validity windows filter them
+# (`Ledger._filter_first`): no index serves the windows, so they are checked on each row the access index finds, at
+# about 0.5-1.3 us a row (the reviews of 2026-12-03, 400k vectors: a caller with 100,000 matching and 2,565 valid got
+# recall 1.0 filter-first, the index 0.08-0.77); past this many the caller takes the index, as one who reads much.
+SELECTIVE_EXAMINE_ROWS = 250_000
+# The count (`_selectivity_count`) examines at most this many times its cap: enough to settle a caller who reads
+# much, or few, at about the cost it had without the windows; a caller it can't settle (fewer valid than the cap
+# among them) is settled by the filter-first search itself, which examines up to SELECTIVE_EXAMINE_ROWS.
+SELECTIVE_EXAMINE = 4
+
+
+def _selectivity_count(policy: Policy, model: str, meta: dict | None, cap: int | None = None) -> tuple[str, dict]:
     """The statement `Ledger._few_readable` counts with: the embeddings of `model` that pass the caller's
-    access and label filters, up to SELECTIVE_ROWS. Only a `kinds` or `meta` filter is on the passage, so
-    only then are the edge and the passage joined (M5-32); without them the count reads `records e` alone,
-    dropping the passage's status and the edge's existence: a superset of the joined count's rows."""
-    estimate = dataclasses.replace(policy, include_expired=True, point_in_time=False, as_of=None)
-    params: dict = {"model": model, "cap": SELECTIVE_ROWS}
+    access, label and validity filters, up to `cap` (the filter-first threshold; SELECTIVE_ROWS by default). Only a
+    `kinds` or `meta` filter is on the passage, so only then are the edge and the passage joined (M5-32); without them
+    the count reads `records e` alone, dropping the passage's status and the edge's existence: a superset of the
+    joined count's rows.
+
+    Validity windows count (GH-17 review): a caller whose readable rows are mostly expired is seen as reading few, and
+    searched filter-first, instead of through an index scan that filters them out and comes back short. They are a
+    filter on the rows the access index finds, so the count stops at `cap` valid rows or SELECTIVE_EXAMINE x `cap`
+    examined, whichever comes first; a count under `cap` that stopped at the second is settled by the filter-first
+    search itself (`Ledger._filter_first`), which examines up to SELECTIVE_EXAMINE_ROWS and sends a caller past
+    them, or with `cap` valid among them, to the index."""
+    estimate = dataclasses.replace(policy, point_in_time=False)
+    params: dict = {"model": model, "cap": SELECTIVE_ROWS if cap is None else cap}
+    unwindowed = dataclasses.replace(estimate, include_expired=True)
     if estimate.kinds or meta:
-        where = _search_where(estimate, meta, params, prefilter=True)
+        where = _search_where(unwindowed, meta, params, prefilter=True)
         source = "records e JOIN edges ed ON ed.child = e.id JOIN records p ON p.id = ed.parent"
     else:
-        where = [_active_where(estimate, "e", params)] + _label_where(estimate, "e", params, prefilter=True)
+        where = [_active_where(unwindowed, "e", params)] + _label_where(unwindowed, "e", params, prefilter=True)
         source = "records e"
+    validity = _validity_where(estimate, "e", params)
+    rows = f"""SELECT {"(" + " AND ".join(validity) + ") AS valid" if validity else "1"} FROM {source}
+               WHERE e.kind = 'embedding' AND e.embedding_model = %(model)s AND {' AND '.join(where)}"""
+    if not validity:
+        return f"SELECT count(*) AS n FROM ({rows} LIMIT %(cap)s) s", params
+    params["examine"] = SELECTIVE_EXAMINE * params["cap"]
     return (f"""SELECT count(*) AS n FROM (
-                    SELECT 1 FROM {source}
-                    WHERE e.kind = 'embedding' AND e.embedding_model = %(model)s AND {' AND '.join(where)}
-                    LIMIT %(cap)s) s""", params)
+                    SELECT 1 FROM ({rows} LIMIT %(examine)s) i WHERE i.valid LIMIT %(cap)s) s""", params)
 
 
 # The change feed's default (`GET /v1/events`, webhooks, `receipt events`), and the SIEM export's `lifecycle` category:
@@ -1181,6 +1240,16 @@ _NEVER = datetime.min.replace(tzinfo=timezone.utc)
 _READ = object()  # `ledger_identity`: no ID given, read it
 # A stored hash behind the configured secret: unkeyed, or keyed with fewer than %(n)s layers (upgrade_hashes).
 _STALE_HASH_SQL = "({0} LIKE 'sha256:%%' OR ({0} ~ '^hmac[0-9]+:' AND substring({0} from '^hmac([0-9]+):')::int < %(n)s))"
+# Where `records` holds a stale hash, each condition read on an index (finding GK-7): the URI, subjects and origins
+# of a tombstone and the subjects dismissed on a record behind `_HOLDS_HASH_SQL`, the predicate of `records_hashes_idx`
+# (migration 0042), written as the index writes it so the planner proves it; the content hash on `records_content_hash_idx`.
+_HOLDS_HASH_SQL = "receiptdb_holds_hash(uri, subjects, origins, detected)"
+_STALE_IDENTIFIERS_SQL = (f"({_STALE_HASH_SQL.format('uri')} OR EXISTS (SELECT 1 FROM unnest(subjects) s WHERE {_STALE_HASH_SQL.format('s')})"
+                          f" OR EXISTS (SELECT 1 FROM unnest(origins) o WHERE {_STALE_HASH_SQL.format('o')}))")
+_STALE_CONTENT_HASH_SQL = (f"content_hash IS NOT NULL AND (content_hash ~ '^[0-9a-f]{{64}}$' "
+                           f"OR {_STALE_HASH_SQL.format('content_hash')})")
+_STALE_DISMISSED_SQL = (f"EXISTS (SELECT 1 FROM jsonb_object_keys({_DISMISSED_SUBJECTS}) k "
+                        f"WHERE {_STALE_HASH_SQL.format('k')})")
 # The erasure redaction of earlier events' reasons (see _redact_reasons). The events it reaches are found by key, each
 # erased record's and URI's own lookups (events_record_idx, events_uri_idx, events_ids_idx), so the work grows with
 # what the erasure reaches, not with the log (issue hunt H-007). A plain `record_id = ANY(...) OR ... ?| ...` over the
@@ -1259,16 +1328,81 @@ _DF_CACHE: dict[str, dict] = {}  # schema -> {lexeme: (document frequency, when)
 _DF_TTL = 300.0
 _DF_MAX = 50_000  # cached document frequencies per schema
 KEYWORD_PER_TERM = 5_000  # keyword-search candidates taken per query word (see _keyword_hits)
+# The statuses whose passages `retire_for_search` takes out of the live full-text index (GH-12): those that stay out
+# of search unless something restores them. Not `quarantined` (a hold under review, usually released) nor `erased`
+# (its payload, and with it its full-text entry, is already gone). `stale` is here and not in the vector prune's list: a
+# chunker re-run leaves stale passages for good, where a stale embedding is a former model's, outside the active index.
+PASSAGE_RETIRABLE = ("retracted", "superseded", "stale", "held")
+_RETIRE_HELD_WARNED: dict[str, float] = {}  # schema -> when `retire_for_search` last warned of a held watermark
+VECTOR_RETIRABLE = ("retracted", "superseded", "held")  # `prune_index`'s, and `retire_for_search`'s for a model with no index
 SELECTIVE_ROWS = 5_000  # below this many readable embeddings, search exactly instead of through HNSW
+# ... or below RECEIPTDB_SEARCH_SELECTIVE_SHARE of the model's vectors, where that is more (GH-17, `_selective_threshold`).
+# At 10M vectors (2026-12-03, the internal 10M profile, section 5) a caller reading 0.1% got recall@10
+# 0.764 from the index at 152 ms p50 and 1.0 filter-first at 118 ms; at 1%, 0.988 at 22 ms from the index and
+# filter-first 54x slower. Filter-first costs about 12 us a readable row, so the threshold sits between the two shares.
+# A verdict's key -> (selective, when); and ("short", the verdict's key, k's bucket) -> (True, when): an index scan for
+# that caller and k came back short with their readable rows under RECEIPTDB_SEARCH_SELECTIVE_MAX, so their searches go
+# filter-first for _SELECTIVE_TTL (`Ledger._few_readable`).
 _SELECTIVE_CACHE: dict[tuple, tuple[bool, float]] = {}
 _SELECTIVE_TTL = 60.0  # a verdict of "selective": stale, it would send a caller just granted much to a filter-first scan
 # A verdict of "not selective" (M5-32): stale after a revocation, it costs an HNSW scan and the exact fallback after
 # a short one, the same rows; ten times longer, so callers who read much pay the count ten times less often.
 _SELECTIVE_TTL_UNSELECTIVE = 600.0
 # The same size, seen from the operator's side: with at least this many vectors and no index, search grows
-# with the corpus, so /v1/status and /ready say the index is needed and the server (RECEIPTDB_AUTO_INDEX=on)
+# with the corpus, so /v1/status and /ready say the index is needed and the server (RECEIPTDB_AUTO_INDEX, on by default)
 # or `receipt index build` builds it.
 INDEX_NEEDED_ROWS = SELECTIVE_ROWS
+# The database's build turn (GH-14, decision 122): every ReceiptDB index build (the server's automatic and
+# POST /v1/ann-index builds, `receipt index build` and so the Helm job) takes it before it starts, so one runs at a
+# time in the database. A session advisory lock on one bigint key, a keyspace apart from the per-model two-int locks
+# (`create_ann_index`), taken in this order everywhere: the turn, then the model's lock, both with pg_try_advisory_lock.
+ANN_BUILD_TURN_KEY = "receiptdb:ann-build"  # hashtext(key)::bigint: the one-key keyspace
+BUILD_TURN_POLL_SECONDS = 5.0
+
+
+def _first(row):
+    return next(iter(row.values())) if isinstance(row, dict) else row[0]
+
+
+def try_build_turn(conn) -> bool:
+    """Take the database's build turn on `conn` (a session lock: an autocommit connection, outside any transaction),
+    or say it is another build's. Never a blocking wait: a waiting session holds a snapshot that the running build's
+    CREATE INDEX CONCURRENTLY waits on in turn (GH-7's D1)."""
+    return bool(_first(conn.execute("SELECT pg_try_advisory_lock(hashtext(%s)::bigint)", (ANN_BUILD_TURN_KEY,)).fetchone()))
+
+
+def release_build_turn(conn) -> None:
+    if not conn.closed:
+        conn.execute("SELECT pg_advisory_unlock(hashtext(%s)::bigint)", (ANN_BUILD_TURN_KEY,))
+
+
+@contextmanager
+def build_turn(conn, waiting: Callable[[float], None] | None = None, poll: float | None = None):
+    """Hold the database's build turn for the block, polling for it every BUILD_TURN_POLL_SECONDS meanwhile;
+    `waiting(seconds_so_far)` is called once a poll misses, then once a minute."""
+    started = said = None
+    while not try_build_turn(conn):
+        now = time.monotonic()
+        started = started if started is not None else now
+        if waiting is not None and (said is None or now - said >= 60):
+            waiting(now - started)
+            said = now
+        time.sleep(BUILD_TURN_POLL_SECONDS if poll is None else poll)
+    try:
+        yield
+    finally:
+        release_build_turn(conn)
+# Whether a model has at least INDEX_NEEDED_ROWS vectors: a count over a LIMIT, so it stops at the threshold and costs
+# the same at 10M vectors as at 5,000 (`ann_index_state`, read by /ready and /v1/status; GH-16).
+_INDEX_NEEDED_SQL = "SELECT count(*) AS n FROM (SELECT 1 FROM vectors WHERE model = %s LIMIT %s) s"
+# /v1/status's exact counts (records by status and kind; the index's vectors, retired and to retire) scan their tables:
+# 3.0 s and 1.0 s at 10M chunks (GH-16). While records and vectors are at most this big (their main forks) a status
+# call counts inline; past it, the server serves the counts a background refresh took (RECEIPTDB_STATUS_COUNTS_INTERVAL).
+COUNT_EXACT_BYTES = 16 << 20
+# How long /v1/status's and /ready's reads of records and vectors wait for a table lock (`Ledger.short_lock_wait`): a
+# TRUNCATE (`_truncate_vectors`) or another ACCESS EXCLUSIVE holder makes them report that figure unknown, never wait.
+STATUS_LOCK_WAIT = "100ms"
+_LOCKED = object()  # a `Ledger.bounded` read whose lock wasn't granted, where None is a value
 # The HNSW parameters the corpus's size picks (M5-42): `m`, `ef_construction` at the build, and the search breadth
 # (`ef_search`) at each search from the index's own size estimate, unless someone chose them. At about this many
 # vectors and above, pgvector's defaults cap recall (docs/benchmarks.md), so larger corpora get the larger pick.
@@ -1277,11 +1411,42 @@ _BREADTH_LOGGED: set[tuple] = set()   # (schema, model, ef): a corpus-driven bre
 _OUTGROWN_LOGGED: set[tuple] = set()  # (schema, model, built vectors): an outgrown graph already logged
 
 
+@functools.cache
+def _selective_share() -> float:
+    """RECEIPTDB_SEARCH_SELECTIVE_SHARE (0.002 by default), read once per process (tests clear the cache to change it)."""
+    return float(config.get("RECEIPTDB_SEARCH_SELECTIVE_SHARE"))
+
+
+@functools.cache
+def _selective_max() -> int:
+    """RECEIPTDB_SEARCH_SELECTIVE_MAX (20,000 by default), read once per process (tests clear the cache to change it)."""
+    return int(config.get("RECEIPTDB_SEARCH_SELECTIVE_MAX"))
+
+
+def _selective_threshold(vectors: int) -> int:
+    """The readable embeddings under which a search runs filter-first: the configured share of the model's
+    `vectors` (the index's estimate, `_corpus_rows`), at least SELECTIVE_ROWS and at most RECEIPTDB_SEARCH_SELECTIVE_MAX
+    (the floor wins if the two cross). Filter-first is exact and grows linearly with the readable rows (about 12 us a
+    row at 10M), so the ceiling bounds its worst case; under it the choice is recall first. Also the count's cap
+    (`_selectivity_count`), so the count can tell a caller under it from one over it."""
+    return max(SELECTIVE_ROWS, min(math.ceil(_selective_share() * max(vectors, 0)), _selective_max()))
+
+
+@functools.cache
+def _search_memoize() -> bool:
+    """RECEIPTDB_SEARCH_MEMOIZE (off by default), read once per process (tests clear the cache to change it)."""
+    return bool(config.get("RECEIPTDB_SEARCH_MEMOIZE"))
+
+
 def _ann_pick(rows: int) -> tuple[int, int, int]:
     """(m, ef_construction, ef_search) for a corpus of `rows` vectors."""
     # ef_construction 256 at 500k+ (Joel, 2026-11-04): at 1M, recall@10 at ef_search 400 went from 0.981-0.984 at 128
     # to 0.996-0.997 over three builds each, for a build about 45% longer, the same index size and ~0.2 ms a search.
-    return (24, 256, 400) if rows >= ANN_LARGE_ROWS else (16, 64, 100)
+    # And 128 below 500k (GH-20; Joel, 2026-12-04): on clustered corpora a graph built at 64 caps recall as it grows
+    # (0.78 at 200k, ef_search 100) whatever its m, 128 reads 0.89 and 256 0.95; on real embeddings 128 recalls as
+    # 256 does (within a point at 500k), and 256 writes about a third fewer rows a second in batches, so 128, with 256
+    # an operator's choice (docs/ops/scaling.md).
+    return (24, 256, 400) if rows >= ANN_LARGE_ROWS else (16, 128, 100)
 
 
 @functools.cache
@@ -1606,14 +1771,60 @@ EVENT_RETENTION_FLOOR_DAYS = 183
 # HNSW index for the order: with stale statistics (right after a large ingest, before autovacuum
 # analyzes) it would otherwise filter first and compute every distance, 20x slower. This path is only
 # taken when the caller can read many embeddings, where the index is always the right plan.
-ANN_SETTINGS = ("SELECT set_config('hnsw.iterative_scan', 'strict_order', true), "
-                "set_config('hnsw.ef_search', %s, true), set_config('enable_sort', 'off', true)")
+#
+# hnsw.max_scan_tuples bounds how far an iterative scan goes for a filtered caller: pgvector's own 20,000, at every
+# size. At 10M, 100,000 gained no recall for a caller over the filter-first threshold and made a scan that comes back
+# short take longer to say so (the internal 10M profile's second run). pgvector also ends the scan when its memory
+# passes work_mem x hnsw.scan_mem_multiplier, so the multiplier is sized here, from the server's work_mem, to hold
+# the scan's tuples (`_ann_params`; at most pgvector's 1000): 2 at work_mem 4 MB. A bound, not an allocation.
+#
+# jit off: the relaxed form's re-rank is a Sort, which enable_sort = off costs at its disable cost (1e10) on PostgreSQL 17,
+# far over jit_above_cost, so a search compiled its expressions: about 220 ms a search where it ran in 7.
+#
+# A caller whose access or filters leave out rows is scanned in relaxed_order, and the k rows re-ranked by exact
+# distance (`Ledger._vector_hits`). At 10M and max_scan_tuples 20,000 (the internal 10M profile's third run), recall@10
+# for a caller reading 1% / 0.5% / 0.3% / 0.2% was 0.990 / 0.978 / 0.934 / 0.924 relaxed against 0.972 / 0.928 /
+# 0.872 / 0.878 strict, for 6-24% more p50 (4-22 ms). One who reads everything keeps strict order.
+ANN_MAX_SCAN_TUPLES = 20_000
+ANN_SETTINGS = ("SELECT set_config('hnsw.iterative_scan', %(order)s, true), "
+                "set_config('hnsw.ef_search', %(ef)s, true), set_config('enable_sort', 'off', true), "
+                "set_config('jit', 'off', true), "
+                "set_config('hnsw.max_scan_tuples', %(max_scan)s, true), "
+                "set_config('hnsw.scan_mem_multiplier', least(1000, greatest(1, ceil(%(scan_bytes)s::float8 "
+                "/ pg_size_bytes(current_setting('work_mem')))))::text, true)")
+# With RECEIPTDB_SEARCH_MEMOIZE off (the default; `_ann_settings`), the search plans no Memoize node: at 10M its one over
+# the passage lookup cost 0.58-0.62 ms of a 3.3 ms search with 0 hits in every plan (a chunk is in a result once, so its
+# key never repeats), and is the likely owner of the fifth of backend CPU spent in one libc address, zeroing a hash
+# table sized for the planner's ~1M-row estimate on each search (GH-15). Without it the join is a Nested Loop with an
+# index scan per passage (`records_pkey`), ten rows.
+_ANN_NO_MEMOIZE = ", set_config('enable_memoize', 'off', true)"
+# The filter-first search's own (`Ledger._filter_first`), transaction-local the same way: a statement costed past
+# jit_above_cost compiled its expressions, 29 ms of it on a laptop for no gain at these row counts.
+_EXACT_SETTINGS = "SELECT set_config('jit', 'off', true)"
 # Their end inside a transaction, with RECEIPTDB_SEARCH_FEWER_MESSAGES on (`Ledger._ann_rows`): one message, two statements.
 _ANN_SAVEPOINT_END = "ROLLBACK TO SAVEPOINT receiptdb_ann; RELEASE SAVEPOINT receiptdb_ann"
 # With RECEIPTDB_SEARCH_GENERIC_PLAN on (`Ledger._ann_rows`), the prepared search reuses one plan, built without its
 # parameters' values, instead of being planned again on every execution (2026-11-04: planning was 0.81 ms of a
 # search's 1.9 ms of database CPU). Transaction-local like the rest: it ends with the search's implicit transaction.
 ANN_SETTINGS_GENERIC = ANN_SETTINGS + ", set_config('plan_cache_mode', 'force_generic_plan', true)"
+
+
+def _ann_settings(generic: bool = False) -> str:
+    """The settings statement a search sends (ANN_SETTINGS, or ANN_SETTINGS_GENERIC), with `enable_memoize` off
+    unless RECEIPTDB_SEARCH_MEMOIZE is on. Read from the module at each call (tests replace the two)."""
+    return (ANN_SETTINGS_GENERIC if generic else ANN_SETTINGS) + ("" if _search_memoize() else _ANN_NO_MEMOIZE)
+
+
+# What an iterative scan keeps for one visited tuple, rounded up: 170-210 bytes measured at 384 and at 1,536 dimensions
+# alike (the review of 2026-12-03), so the multiplier doesn't depend on the dimension: 20,000 tuples need about 5 MB.
+_ANN_SCAN_TUPLE_BYTES = 256
+def _ann_params(ef: int, relaxed: bool = False) -> dict:
+    """ANN_SETTINGS' parameters for a search at breadth `ef`, in `relaxed_order` or `strict_order`, scanning up to
+    ANN_MAX_SCAN_TUPLES tuples with the memory for them."""
+    return {"ef": str(ef), "order": "relaxed_order" if relaxed else "strict_order",
+            "max_scan": str(ANN_MAX_SCAN_TUPLES), "scan_bytes": str(ANN_MAX_SCAN_TUPLES * _ANN_SCAN_TUPLE_BYTES)}
+
+
 # The LIMITs the switch writes into the search's text: k rounded up to one of these, then cut to k on the server by an
 # outer LIMIT k (a parameter), so only k rows cross the wire. A literal per k would make one prepared statement per k
 # and filter shape (hybrid search asks for 4k, memory for 2k + 5): past
@@ -1633,8 +1844,9 @@ def _ann_limit(k: int) -> int:
 
 def _short_of_shared_memory(e: Exception) -> bool:
     """A parallel index build that couldn't get the dynamic shared memory it needed (e.g. a container's
-    64 MB /dev/shm): `could not resize shared memory segment ... No space left on device`."""
-    return "shared memory" in str(e)
+    64 MB /dev/shm): `could not resize shared memory segment ... No space left on device`, SQLSTATE 53100 from
+    `dsm_impl.c` (`annbuild.shared_memory_failure`: never a full disk, nor 53200's lock table or memory limit)."""
+    return annbuild.shared_memory_failure(e) == "short"
 
 
 # The schema version this code expects (the last migration's number); it names the staging tables.
@@ -1999,6 +2211,7 @@ _AUDIT_LINEAGE_SQL = """
     ORDER BY u.root, u.depth, r.kind, r.id"""
 
 
+
 class Ledger:
     def __init__(self, conn: psycopg.Connection, schema: str | None = None):
         self.conn = conn
@@ -2036,8 +2249,11 @@ class Ledger:
         # RECEIPTDB_SUBJECT_SECRET, or derived from the Enterprise master key (receiptdb.hashing, ADR-0011).
         self.hasher = Hasher.from_env()
         # Called as hook(model) after a vector search ran exactly because `model` has no index (the server
-        # uses it to build one in the background when RECEIPTDB_AUTO_INDEX is on).
+        # uses it to build one in the background when RECEIPTDB_AUTO_INDEX is on, the default).
         self.on_index_needed: Callable[[str], None] | None = None
+        # Called as hook() after a cascade changed records' status (retract, supersede, quarantine, mark_stale): the
+        # server uses it to take what is no longer active out of what search reads, in the background (GH-12).
+        self.on_status_changed: Callable[[], None] | None = None
         # Called as guard(conn, records, vectors, bytes) inside the transaction of every write, on its connection,
         # before the new records it counts are committed (bytes: an estimate, from their payloads, metadata and
         # vectors); raising refuses the write and rolls it back. The server sets it per request (Enterprise storage
@@ -2369,12 +2585,17 @@ class Ledger:
             # rewrites records and then holds, so it takes the table first too: the two queue, where an erasure locking
             # a record rewritten here, while this waited for its `holds` lock, was a deadlock (EA-2).
             self.conn.execute("LOCK TABLE holds IN SHARE ROW EXCLUSIVE MODE")
-            rows = self.conn.execute(
+            # Two index reads, never the table (GK-7): the rows holding a hash in their URI, subjects or origins, and the
+            # sources whose content hash is stale, found by an index-only pass over the content hashes. The planner can't
+            # estimate the index's predicate (a third of the table, it guesses, for a few tombstones), so `jit` is off
+            # for the reads: compiling them cost more than reading the rows (0.5 s at 2M records).
+            rows = rows_jit_off(self.conn,
                 f"""SELECT id, uri, subjects, origins, content_hash FROM records
-                    WHERE {stale.format('uri')} OR EXISTS (SELECT 1 FROM unnest(subjects) s WHERE {stale.format('s')})
-                       OR EXISTS (SELECT 1 FROM unnest(origins) o WHERE {stale.format('o')})
-                       OR (content_hash IS NOT NULL AND (content_hash ~ '^[0-9a-f]{{64}}$' OR {stale.format('content_hash')}))""",
-                {"n": n}).fetchall()
+                    WHERE {_HOLDS_HASH_SQL} AND {_STALE_IDENTIFIERS_SQL}
+                    UNION
+                    SELECT id, uri, subjects, origins, content_hash FROM records
+                    WHERE content_hash IN (SELECT content_hash FROM records WHERE {_STALE_CONTENT_HASH_SQL})""",
+                {"n": n})
             apply("records", "id", "text", {"uri": "text", "subjects": "text[]", "origins": "text[]", "content_hash": "text"},
                   [{"id": r["id"], "uri": up(r["uri"]), "subjects": [up(v) for v in r["subjects"]],
                     "origins": [up(v) for v in r["origins"]],
@@ -2397,9 +2618,8 @@ class Ledger:
             apply("dsr_requests", "request_id", "text", {"subject": "text"},
                   [{"request_id": r["request_id"], "subject": up(r["subject"])} for r in rows])
             # A dismissal keeps the subject as its hash, as the key of `detected.dismissed.subjects` (ADR-0032, BY-11).
-            rows = self.conn.execute(
-                f"""SELECT id, detected FROM records WHERE EXISTS (SELECT 1 FROM jsonb_object_keys({_DISMISSED_SUBJECTS}) k
-                                                                   WHERE {stale.format('k')})""", {"n": n}).fetchall()
+            rows = rows_jit_off(self.conn, f"SELECT id, detected FROM records WHERE {_HOLDS_HASH_SQL} AND {_STALE_DISMISSED_SQL}",
+                                {"n": n})
             for r in rows:
                 det = r["detected"]
                 det["dismissed"]["subjects"] = {up(k): v for k, v in det["dismissed"]["subjects"].items()}
@@ -2491,8 +2711,8 @@ class Ledger:
             chunk = stale[start:start + batch]
             keys = {(r["record_id"], v) for r in chunk for v in (r["subject"], up(r["subject"]))}
             rows = self.conn.execute(
-                """SELECT c.* FROM subject_candidates c JOIN jsonb_to_recordset(%s::jsonb) AS t(record_id text, subject text)
-                       ON c.record_id = t.record_id AND c.subject = t.subject""",
+                sql.SQL("""SELECT {} FROM subject_candidates c JOIN jsonb_to_recordset(%s::jsonb) AS t(record_id text, subject text)
+                       ON c.record_id = t.record_id AND c.subject = t.subject""").format(select_sql("subject_candidates", "c")),
                 (json.dumps([{"record_id": k[0], "subject": k[1]} for k in sorted(keys)]),)).fetchall()
             groups: dict[tuple, list[dict]] = defaultdict(list)
             for r in rows:
@@ -2515,11 +2735,10 @@ class Ledger:
             return {}
         stale, n = _STALE_HASH_SQL, {"n": self.hasher.layers}
         q = {
-            "records": f"""SELECT count(*) AS c FROM records WHERE {stale.format('uri')}
-                           OR EXISTS (SELECT 1 FROM unnest(subjects) s WHERE {stale.format('s')})
-                           OR EXISTS (SELECT 1 FROM jsonb_object_keys({_DISMISSED_SUBJECTS}) k WHERE {stale.format('k')})
-                           OR EXISTS (SELECT 1 FROM unnest(origins) o WHERE {stale.format('o')})
-                           OR (content_hash IS NOT NULL AND (content_hash ~ '^[0-9a-f]{{64}}$' OR {stale.format('content_hash')}))""",
+            "records": f"""SELECT count(*) AS c FROM (
+                               SELECT id FROM records WHERE {_HOLDS_HASH_SQL} AND ({_STALE_IDENTIFIERS_SQL} OR {_STALE_DISMISSED_SQL})
+                               UNION SELECT id FROM records
+                               WHERE content_hash IN (SELECT content_hash FROM records WHERE {_STALE_CONTENT_HASH_SQL})) x""",
             "status_history": f"SELECT count(*) AS c FROM status_history WHERE reason IS NOT NULL AND {stale.format('reason')}",
             "rederive_queue": f"SELECT count(*) AS c FROM rederive_queue WHERE {stale.format('reason')}",
             "holds": f"SELECT count(*) AS c FROM holds WHERE {stale.format('uri')} OR {stale.format('subject')}",
@@ -2534,7 +2753,7 @@ class Ledger:
                           OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(detail->'detected'->'subjects') = 'array'
                                      THEN detail->'detected'->'subjects' ELSE '[]'::jsonb END) s WHERE {stale.format('s')})""",
         }
-        counts = {t: self.conn.execute(sql_, n).fetchone()["c"] for t, sql_ in q.items()}
+        counts = {t: rows_jit_off(self.conn, sql_, n)[0]["c"] for t, sql_ in q.items()}  # jit: as upgrade_hashes'
         return {t: c for t, c in counts.items() if c}
 
     def close(self) -> None:
@@ -4521,7 +4740,8 @@ class Ledger:
         """BM25 inverse document frequency of each query term, for the `keep` rarest terms that occur.
 
         A word's weight reflects how rare it is: "Beyoncé" says far more than "year". Document
-        frequencies count active records, exactly up to `cap` matches; beyond that (a common word,
+        frequencies count active records (through the live full-text index: `NOT search_retired`, which every active
+        passage satisfies, GH-12), exactly up to `cap` matches; beyond that (a common word,
         whose weight is low anyway) they're estimated from a 1% sample. The first `consider` distinct
         terms are counted, in one round trip, and cached briefly per schema.
         """
@@ -4538,8 +4758,9 @@ class Ledger:
                                     (_DF_SAMPLE_ROWS,)).fetchone()["big"]
             total = (self.conn.execute(  # the total needn't be exact either: sample large tables
                 "SELECT count(*) * 100 AS n FROM records TABLESAMPLE SYSTEM (1) REPEATABLE (7) "
-                "WHERE fts IS NOT NULL AND status = 'active'" if big else
-                "SELECT count(*) AS n FROM records WHERE fts IS NOT NULL AND status = 'active'").fetchone()["n"], now)
+                "WHERE fts IS NOT NULL AND NOT search_retired AND status = 'active'" if big else
+                "SELECT count(*) AS n FROM records WHERE fts IS NOT NULL AND NOT search_retired AND status = 'active'"
+            ).fetchone()["n"], now)
             cache[("",)] = total
         n = total[0]
         terms = list(dict.fromkeys(lexemes))[:consider]
@@ -4547,7 +4768,8 @@ class Ledger:
         if todo:
             rows = self.conn.execute(
                 """SELECT l, (SELECT count(*) FROM (SELECT 1 FROM records
-                                                   WHERE fts @@ to_tsquery('simple', quote_literal(l)) AND status = 'active'
+                                                   WHERE fts @@ to_tsquery('simple', quote_literal(l)) AND NOT search_retired
+                                                     AND status = 'active'
                                                    LIMIT %(cap)s) m) AS df
                    FROM unnest(%(terms)s::text[]) l""", {"terms": todo, "cap": cap}).fetchall()
             common = [r["l"] for r in rows if r["df"] >= cap]
@@ -4555,7 +4777,8 @@ class Ledger:
             if common:  # a 1% sample of the table's pages, scaled up
                 sample = self.conn.execute(
                     """SELECT l, (SELECT count(*) FROM records TABLESAMPLE SYSTEM (1) REPEATABLE (7)
-                                  WHERE fts @@ to_tsquery('simple', quote_literal(l)) AND status = 'active') * 100 AS df
+                                  WHERE fts @@ to_tsquery('simple', quote_literal(l)) AND NOT search_retired
+                                    AND status = 'active') * 100 AS df
                        FROM unnest(%s::text[]) l""", (common,)).fetchall()
                 estimates = {r["l"]: max(cap, r["df"]) for r in sample}
             for r in rows:
@@ -4586,7 +4809,12 @@ class Ledger:
         for i, (lex, w) in enumerate(weights.items()):
             params[f"t{i}"], params[f"w{i}"] = quoted[lex], w
             score.append(f"CASE WHEN p.fts @@ to_tsquery('simple', %(t{i})s) THEN %(w{i})s ELSE 0 END")
-        first = [_active_where(policy, "p", params), "p.kind <> 'answer'"]
+        # Which full-text index: the live one (`records_fts_live_idx`) holds every passage not retired from search
+        # (`search_retired`, migration 0038), so every active one, and leaves out what a prune took out (GH-12). A
+        # point-in-time search may need a passage retired since, so it reads both, a BitmapOr of the two partial
+        # indexes: the disjunction is each index's predicate, which is how the planner proves either applies.
+        live = "(NOT p.search_retired OR p.search_retired)" if policy.point_in_time else "NOT p.search_retired"
+        first = [live, _active_where(policy, "p", params), "p.kind <> 'answer'"]
         if policy.kinds:
             first.append("p.kind = ANY(%(kinds)s)")
             params["kinds"] = list(policy.kinds)
@@ -4674,7 +4902,8 @@ class Ledger:
 
     # ----------------------------------------------------------- ANN indexes
 
-    def ann_index_state(self, model: str | None = None, count: bool = False) -> dict:
+    def ann_index_state(self, model: str | None = None, count: bool = False, counts: dict | None = None,
+                        bounded: bool = False) -> dict:
         """The HNSW index of `model` (default: the active model), as /v1/status, /ready and `receipt index
         status` report it. `state` is one of: `none` (nothing embedded yet), `missing`, `building` (a build is
         running, in this or another process), `invalid` (a build failed; the next build replaces it) or
@@ -4688,8 +4917,18 @@ class Ledger:
         build holds the model's build lock (`create_ann_index`, in any session of this database): with `state` still
         `ready` while the index at the name serves searches, that is a rebuild, or the clearing of what an interrupted
         one left, under way, so a client polling for the end of one waits for `ready` with `building` and `leftover`
-        both false, not for `ready` alone. `count=True` adds the exact number of vectors (a scan)."""
-        model = model or self.active_model()
+        both false, not for `ready` alone. `count=True` adds the exact number of vectors, retired and to retire
+        (`index_counts`, a scan), or `counts` when given (counts taken earlier: /v1/status, GH-16). `needed` is never
+        a scan: its count stops at the threshold. `bounded` (/v1/status, /ready) takes each read under
+        `short_lock_wait`: a table or index locked past STATUS_LOCK_WAIT (a TRUNCATE of vectors, an index dropped or
+        rebuilt, a migration) leaves its figure None, and a catalog read that can't be taken makes `state` `unknown`
+        (with `needed` None), never a wait."""
+        guard = self.bounded if bounded else (lambda fn, fallback=None: fn())
+        if model is None:
+            model = guard(self.active_model, _LOCKED)
+        if model is _LOCKED:  # settings locked: which model is active is unknown
+            return {"model": None, "state": "unknown", "needed": None, "threshold": INDEX_NEEDED_ROWS,
+                    "leftover": False, "building": False}
         out: dict = {"model": model, "state": "none", "needed": False, "threshold": INDEX_NEEDED_ROWS, "leftover": False,
                      "building": False}
         if model is None:
@@ -4702,14 +4941,26 @@ class Ledger:
             return (None if index is None else index["valid"], index is not None and index["recorded"],
                     any(n != name for n in indexes))
 
-        valid, recorded, beside = read()
+        def unknown(building: bool) -> dict:
+            out.update(state="unknown", needed=None, building=building)
+            if count and counts is not None:
+                out.update(counts)
+            return out
+
+        first = guard(read, None)  # pg_get_expr takes the index's table's lock
+        if first is None:
+            return unknown(False)
+        valid, recorded, beside = first
         # The catalog first, then the lock, and with the lock free the catalog again: a builder records before it
         # unlocks, so what is read after the lock was seen free is what that build left, never its last moment
         # (a valid index not yet recorded, a replacement not yet renamed) taken for an orphan or a leftover. Read with
         # a ready index too: a rebuild, or a build clearing a leftover, holds the lock before it touches the catalog.
-        building = self._ann_building(model)
+        building = self._ann_building(model)  # pg_locks only: takes no lock
         if not building and (not (valid and recorded) or beside):
-            valid, recorded, beside = read()
+            again = guard(read, None)
+            if again is None:
+                return unknown(building)
+            valid, recorded, beside = again
         if valid and recorded:  # search uses the index only through its recorded ann_dim
             out["state"] = "ready"  # (a rebuild running beside it included: search keeps using this one meanwhile)
         elif building:
@@ -4718,33 +4969,39 @@ class Ledger:
             out["state"] = "missing" if valid is None else "invalid"
         out["leftover"] = beside and not building
         out["building"] = building
-        out["dim"] = self._model_dim(model)
+        out["dim"] = guard(lambda: self._model_dim(model), None)
         if out["state"] == "ready":
-            out.update(self._ann_parameters(model))
+            out.update(guard(lambda: self._ann_parameters(model), {}))
         if out["state"] != "ready":
-            n = self.conn.execute("SELECT count(*) AS n FROM (SELECT 1 FROM vectors WHERE model = %s LIMIT %s) s",
-                                  (model, INDEX_NEEDED_ROWS)).fetchone()["n"]
-            out["needed"] = n >= INDEX_NEEDED_ROWS
+            n = guard(lambda: self.conn.execute(_INDEX_NEEDED_SQL, (model, INDEX_NEEDED_ROWS)).fetchone()["n"], None)
+            out["needed"] = None if n is None else n >= INDEX_NEEDED_ROWS
         if count:
             # The index's hygiene (roadmap M2-12): vectors it leaves out, entries it still holds for retracted
             # or superseded embeddings (`receipt index prune` takes them out past a share), its size on disk.
-            row = self.conn.execute(
-                """SELECT count(*) AS n, count(*) FILTER (WHERE v.retired) AS retired,
-                          count(*) FILTER (WHERE NOT v.retired AND r.status IN ('retracted', 'superseded', 'held')) AS to_retire
-                   FROM vectors v JOIN records r ON r.id = v.id WHERE v.model = %s""", (model,)).fetchone()
-            out.update(vectors=row["n"], retired=row["retired"], to_retire=row["to_retire"])
+            out.update(counts if counts is not None else self.index_counts(model))
             if out["state"] == "ready":
-                out["index_bytes"] = self.conn.execute(
+                out["index_bytes"] = guard(lambda: self.conn.execute(
                     "SELECT pg_relation_size(to_regclass(quote_ident(current_schema()) || '.' || %s)) AS b",
-                    (_ann_name(model),)).fetchone()["b"]
+                    (_ann_name(model),)).fetchone()["b"], None)
         return out
+
+    def index_counts(self, model: str) -> dict:
+        """`model`'s vectors, those retired (out of its index) and those to retire (`receipt index prune`): exact, a
+        scan of its vectors joined to their records."""
+        row = self.conn.execute(
+            """SELECT count(*) AS n, count(*) FILTER (WHERE v.retired) AS retired,
+                      count(*) FILTER (WHERE NOT v.retired AND r.status IN ('retracted', 'superseded', 'held')) AS to_retire
+               FROM vectors v JOIN records r ON r.id = v.id WHERE v.model = %s""", (model,)).fetchone()
+        return {"vectors": row["n"], "retired": row["retired"], "to_retire": row["to_retire"]}
 
     def _ann_parameters(self, model: str) -> dict:
         """A ready index's parameters against its corpus (M5-42): `built_vectors` (the count at its build; None for
         an index built before M5-42 recorded it), `vectors_estimate` (its `reltuples`, moved by ANALYZE), `m` and
         `ef_construction` (its own reloptions), the search breadth in effect and its `ef_source`, and `outgrown`:
         the corpus is past ANN_LARGE_ROWS, the graph is smaller than the pick at that size and nobody chose it
-        (`m` or `ef_construction`: an index given either is never outgrown).
+        (`m` or `ef_construction`: an index given either is never outgrown), and `build`: how its build went (GH-7;
+        `create_ann_index`'s record: `memory_mb`, `needed_mb`, `cap`, `in_memory`, `spilled_after`, `serial_retry`,
+        `seconds`; each null when nobody saw the build end, or it ran before GH-7 recorded it).
         `receipt index build --rebuild` picks again; nothing rebuilds unasked. An outgrown graph is logged once."""
         rows_sql, rows_params = _ann_cfg_sql(model)
         cfg = {r["key"]: r["value"] for r in self.conn.execute(
@@ -4765,7 +5022,9 @@ class Ledger:
                         "%d now): `receipt index build --rebuild` picks m=%d, ef_construction=%d (docs/ops/scaling.md)",
                         model, seen[0], size, m, estimate, *_ann_pick(estimate)[:2])
         return {"built_vectors": built.get("vectors"), "vectors_estimate": estimate, "m": m, "ef_construction": efc,
-                "ef_search": ef, "ef_source": source, "outgrown": outgrown}
+                "ef_search": ef, "ef_source": source, "outgrown": outgrown,
+                # GH-7: how its build went (memory, in memory or not, a retry on one core); unknown before GH-7
+                "build": built.get("build") or annbuild.unknown_build()}
 
     def _ann_building(self, model: str) -> bool:
         """Whether a build of `model`'s index holds its lock (`create_ann_index`), in any session of this database."""
@@ -4820,6 +5079,22 @@ class Ledger:
     def _in_transaction(self) -> bool:
         return self.conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
 
+    @contextmanager
+    def _build_turn(self, what: str):
+        """The database's build turn (`build_turn`) around a build of the ledger's own (`prune_index`'s rebuild, a
+        cutover's index), logged once a minute while it waits. Inside a caller's transaction it is not taken: a wait
+        there would hold a snapshot the running build's CONCURRENTLY waits on (GH-7's D1), and such a build isn't
+        CONCURRENTLY anyway."""
+        if self._in_transaction():
+            yield
+            return
+
+        def waiting(so_far: float) -> None:
+            log.warning("%s in schema %s waits for the database's build turn: another ReceiptDB index build is running "
+                        "(%.0f s so far)", what, self.schema(), so_far)
+        with build_turn(self.conn, waiting):
+            yield
+
     def create_ann_index(self, model: str, dim: int | None = None, m: int | None = None, ef_construction: int | None = None,
                          maintenance_work_mem: str | None = None, parallel_workers: int | None = None,
                          ef_search: int | None = None, concurrently: bool = True, rebuild: bool = False) -> dict:
@@ -4833,19 +5108,24 @@ class Ledger:
         has nothing to index and is refused.
 
         Filtered searches use pgvector's iterative index scans, so policy filters don't silently
-        return fewer than `k` results. Parameters left as None are chosen from the corpus size: at
-        ANN_LARGE_ROWS (500k) vectors and above, pgvector's defaults (m=16, ef_construction=64) cap recall,
-        so larger corpora get m=24, ef_construction=256 and a search breadth of 400 (see
-        docs/benchmarks.md). The breadth is stored only when given (`ann_ef:<model>`); otherwise each search
+        return fewer than `k` results. Parameters left as None are chosen from the corpus size:
+        m=24, ef_construction=256 and a search breadth of 400 at ANN_LARGE_ROWS (500k) vectors and above, and m=16,
+        ef_construction=128 and 100 below (pgvector's default, 64, caps recall on clustered corpora: GH-20; see
+        docs/ops/scaling.md). The breadth is stored only when given (`ann_ef:<model>`); otherwise each search
         picks it from the index's size, so it follows the corpus without a rebuild (M5-42). What the build chose
-        and saw is `ann_built:<model>`; a rebuild that names nothing keeps what an operator chose before. Returns the parameters used and the index's `state` (`ready`, or
+        and saw is `ann_built:<model>`; a rebuild that names nothing keeps what an operator chose before. Returns the parameters used (an index kept as it is: its own `m` and `ef_construction`) and the index's `state` (`ready`, or
         `building` when another process is building it).
 
-        Without `maintenance_work_mem`, the build gets enough for the graph to fit in memory, up to
-        RECEIPTDB_INDEX_BUILD_MEMORY_MB (never less than the server's own setting): pgvector builds several
-        times faster in memory (26 min at 1M vectors on stock Postgres's 64 MB, 4-6 min at 2 GB). If that
-        build then runs short of shared memory (a container's small /dev/shm, with parallel workers), it is
-        retried once without parallel workers.
+        Without `maintenance_work_mem`, the build gets what its graph needs to fit in memory (`_build_memory`:
+        pgvector's own allocation for the vectors the index will hold, plus 5% and 64 MB), up to
+        RECEIPTDB_INDEX_BUILD_MEMORY_MB or the server's own setting, whichever is larger, and never more than that
+        need (a parallel build reserves all of it as shared memory): pgvector builds several times faster in memory.
+        A build that won't fit is said before it starts, pgvector's NOTICE that it left memory is captured, and the
+        result's `build` (stored with the index: `ann_index_state`'s `build`) records the memory given and needed,
+        where the bound came from (`cap`), `in_memory`, `spilled_after` and `seconds`. If a build we sized runs short
+        of shared memory (a container's small /dev/shm, with parallel workers: SQLSTATE 53100 from dsm_impl.c), it is
+        retried once without parallel workers, said, and recorded (`serial_retry`); memory refused outright (53200, a
+        memory limit) is not retried.
 
         The index leaves out retired vectors (`prune_index`). `rebuild=True` replaces an existing index: the
         new one is built beside it (search keeps using the old one meanwhile), then takes its name
@@ -4867,7 +5147,11 @@ class Ledger:
         if dim is not None and dim != known:  # an index of another dimension would refuse the model's next write
             raise ReceiptError(f"{model} vectors have dimension {known}, not {dim}")
         dim = known
-        rows = self.conn.execute("SELECT count(*) AS n FROM vectors WHERE model = %s", (model,)).fetchone()["n"]
+        counted = self.conn.execute("SELECT count(*) AS n, count(*) FILTER (WHERE NOT retired) AS live FROM vectors "
+                                    "WHERE model = %s", (model,)).fetchone()
+        # The parameters are picked from every vector; the memory from those the index holds (NOT retired: after a
+        # prune of half the corpus, the whole count would ask twice the need, all of it reserved by a parallel build).
+        rows, live = counted["n"], counted["live"]
         # What someone chose before stays chosen (M5-42): a rebuild that names nothing (`prune_index`, a takeover)
         # keeps an operator's graph and breadth. An `ann_ef` row with no `ann_built` beside it is a build before
         # M5-42 storing its pick: not a choice, so this build clears it.
@@ -4891,11 +5175,60 @@ class Ledger:
         replacing = rebuild and self._ann_index_valid(model) is True
         build_name = next_name if replacing and concurrently and not self._in_transaction() else name
         sized = maintenance_work_mem is None
-        if sized:
-            maintenance_work_mem = self._build_memory(rows, dim, m)
+        plan = self._build_memory(live, dim, m, maintenance_work_mem)
+        maintenance_work_mem = plan["memory"]
         out = {"model": model, "vectors": rows, "dim": dim, "m": m, "ef_construction": ef_construction,
                "ef_search": ef_search, "maintenance_work_mem": maintenance_work_mem, "state": "ready",
-               "replaced": replacing, "adopted": False, "cleared": []}
+               "replaced": replacing, "adopted": False, "cleared": [], "build": None}
+        # The build's record (GH-7): `memory_mb` as the server reports it for the CREATE INDEX, `in_memory` and
+        # `spilled_after` from pgvector's NOTICE, `seconds` the statements' own time (every attempt's).
+        build = {"memory_mb": None, "needed_mb": plan["needed_mb"], "cap": plan["cap"], "in_memory": None,
+                 "spilled_after": None, "serial_retry": False, "seconds": None}
+        spills: list[int] = []
+
+        def note(diag) -> None:  # pgvector's "hnsw graph no longer fits into maintenance_work_mem after N tuples"
+            n = annbuild.spilled_after(diag.message_primary)
+            if n is not None:
+                spills.append(n)
+
+        def create_watched(warn: bool, builds: bool = True) -> None:
+            """The CREATE INDEX, with the memory it was given read back, said beforehand when the graph won't fit
+            (`warn`: the first attempt), and pgvector's NOTICE captured: the caller sets client_min_messages to notice
+            around it, since a role or session at `warning` would drop it. `builds` False: the index is there already
+            (IF NOT EXISTS makes the statement a no-op), so there is nothing to say or record."""
+            if not builds:
+                self.conn.execute(create)
+                return
+            got = int(self.conn.execute("SELECT setting FROM pg_settings WHERE name = 'maintenance_work_mem'"
+                                        ).fetchone()["setting"]) // 1024
+            build["memory_mb"] = got
+            if warn and got < annbuild.graph_mb(live, dim, m):
+                log.warning("%s", annbuild.before_text(model, self.schema(), live, build["needed_mb"], got, build["cap"]))
+            spills.clear()
+            self.conn.add_notice_handler(note)
+            started = time.perf_counter()
+            try:
+                self.conn.execute(create)
+            finally:
+                self.conn.remove_notice_handler(note)
+                build["seconds"] = round((build["seconds"] or 0) + time.perf_counter() - started, 1)
+            build.update(in_memory=not spills, spilled_after=spills[0] if spills else None)
+            if spills:
+                log.warning("%s", annbuild.after_text(model, self.schema(), build))
+            elif got < 0.98 * annbuild.graph_mb(live, dim, m, serial=False):
+                log.warning("the %s index in schema %s was expected to leave memory (%d MB given, about %.0f MB of "
+                            "graph) and pgvector said nothing: its NOTICE may have changed, so the record's in_memory "
+                            "may be wrong", model, self.schema(), got, annbuild.graph_mb(live, dim, m, serial=False))
+
+        def short(e: psycopg.Error) -> None:
+            """A parallel attempt short of shared memory (a small /dev/shm), retried on one core: said, and recorded."""
+            log.warning("%s", annbuild.short_text(model, self.schema(), annbuild.asked_mb(e) or build["memory_mb"]))
+            build["serial_retry"] = True
+
+        def limited(e: psycopg.Error) -> None:
+            """Memory refused outright (53200 from dsm_impl.c: a memory limit): said in its own words, never retried."""
+            if annbuild.shared_memory_failure(e) == "limit":
+                log.error("%s", annbuild.limit_text(model, self.schema(), annbuild.asked_mb(e) or build["memory_mb"]))
         # (memory, parallel workers) per attempt: a build we sized is retried without parallel workers if
         # shared memory runs short; one the caller configured is not.
         attempts = [(maintenance_work_mem, parallel_workers)]
@@ -4910,11 +5243,14 @@ class Ledger:
                  dim=sql.Literal(dim), m=sql.Literal(m), efc=sql.Literal(ef_construction), model=sql.Literal(model))
         # The breadth is stored only when chosen; otherwise each search picks it from the index's size (M5-42).
         settings = [("ann_dim", str(dim)), ("ann_ef", str(ef_search) if ef_chosen else None),
-                    ("ann_built", json.dumps({"vectors": rows, "m": m, "ef_construction": ef_construction,
-                                              "m_chosen": m_chosen, "ef_search_chosen": ef_chosen}))]
+                    ("ann_built", {"vectors": rows, "m": m, "ef_construction": ef_construction,
+                                   "m_chosen": m_chosen, "ef_search_chosen": ef_chosen, "build": build})]
 
         def record(built: bool = True):
+            if built:
+                out["build"] = settings[2][1]["build"]
             for key, value in settings:
+                value = json.dumps(value) if isinstance(value, dict) else value
                 if not built and key != "ann_ef":
                     continue  # an index kept as it is keeps its build's record; a breadth given now is still stored
                 if not built and value is None:
@@ -4951,8 +5287,10 @@ class Ledger:
             built = graph(index)
             chosen = bool(given) or (bool(before.get("m_chosen")) and built == (before.get("m"), before.get("ef_construction")))
             out.update(m=built[0], ef_construction=built[1], adopted=True)
-            settings[2] = ("ann_built", json.dumps({"vectors": rows, "m": built[0], "ef_construction": built[1],
-                                                    "m_chosen": chosen, "ef_search_chosen": ef_chosen}))
+            # Nobody saw that build end: its record says unknown, not in memory (GH-7)
+            settings[2] = ("ann_built", {"vectors": rows, "m": built[0], "ef_construction": built[1],
+                                         "m_chosen": chosen, "ef_search_chosen": ef_chosen,
+                                         "build": annbuild.unknown_build()})
 
         def swap(drop) -> None:
             # The replacement takes the name, and its record with it, in one transaction: ALTER INDEX ... RENAME waits
@@ -4986,9 +5324,30 @@ class Ledger:
             swap(drop)
             return True
 
+        def session_settings() -> dict:  # the four a build sets, as the session has them now (GH-7 D7)
+            return self.conn.execute(
+                "SELECT current_setting('statement_timeout') AS st, current_setting('maintenance_work_mem') AS mwm, "
+                "current_setting('max_parallel_maintenance_workers') AS pw, "
+                "current_setting('client_min_messages') AS cmm").fetchone()
+
+        def put_back(prior: dict, local: bool) -> None:
+            self.conn.execute(
+                "SELECT set_config('statement_timeout', %(st)s, %(l)s), set_config('maintenance_work_mem', %(mwm)s, %(l)s), "
+                "set_config('max_parallel_maintenance_workers', %(pw)s, %(l)s), "
+                "set_config('client_min_messages', %(cmm)s, %(l)s)", {**prior, "l": local})
+
         if not concurrently:
             def drop(index_name: str) -> None:
                 self.conn.execute(sql.SQL("DROP INDEX IF EXISTS {}").format(sql.Identifier(index_name)))
+
+            # Inside a caller's transaction the build's SET LOCALs (a savepoint's) would last until the caller's
+            # commit: put back on the way out. A failed attempt's savepoint rolls them back by itself.
+            caller = session_settings() if self._in_transaction() else None
+
+            def leave(result: dict) -> dict:
+                if caller is not None:
+                    put_back(caller, True)
+                return result
 
             for i, (memory, workers) in enumerate(attempts):
                 try:
@@ -5000,7 +5359,7 @@ class Ledger:
                         if not self.conn.execute(
                                 "SELECT pg_try_advisory_xact_lock(hashtext('receiptdb:ann'), "
                                 "hashtext(current_schema() || ':' || %s)) AS ok", (model,)).fetchone()["ok"]:
-                            return {**out, "state": "building", "replaced": False}
+                            return leave({**out, "state": "building", "replaced": False})
                         indexes = self._ann_indexes(model, dim)
                         if not finish(indexes, drop):
                             index = indexes.get(name)
@@ -5013,19 +5372,22 @@ class Ledger:
                                 self.conn.execute(sql.SQL("SET LOCAL maintenance_work_mem = {}").format(sql.Literal(memory)))
                             if workers is not None:
                                 self.conn.execute(sql.SQL("SET LOCAL max_parallel_maintenance_workers = {}").format(sql.Literal(workers)))
+                            self.conn.execute("SET LOCAL client_min_messages = notice")  # pgvector's NOTICE (GH-7)
                             kept = index is not None
-                            self.conn.execute(create)
+                            create_watched(warn=i == 0, builds=not kept)
                             if orphan:
                                 adopt(index)
+                            elif kept:  # kept as it is: the graph it was built with, not today's pick (GH-20)
+                                out.update(zip(("m", "ef_construction"), graph(index)))
                             record(built=not kept or orphan)
                     _forget_search_cfg(self.schema())
-                    return out
+                    return leave(out)
                 except psycopg.Error as e:
                     if i + 1 < len(attempts) and _short_of_shared_memory(e):
-                        log.warning("the search index build for %s ran short of shared memory (%s); retrying without "
-                                    "parallel workers. Give the database more /dev/shm to build in parallel", model, e)
+                        short(e)
                         out.update(adopted=False, cleared=[])  # that transaction's, rolled back with it
                         continue
+                    limited(e)
                     raise
         # One build per model at a time, across processes: the lock is what ann_index_state reports as `building`.
         locked = self.conn.execute(
@@ -5048,17 +5410,23 @@ class Ledger:
                 valid = orphan = False
             if orphan:
                 adopt(index)
+            elif valid and not replacing:  # kept as it is: the graph it was built with, not today's pick (GH-20)
+                out.update(zip(("m", "ef_construction"), graph(index)))
             if valid is False:  # a failed build's leftover: unusable, and IF NOT EXISTS would keep it
                 drop(name)
-            for i, (memory, workers) in enumerate(attempts if not valid or replacing else []):
+            building = attempts if not valid or replacing else []
+            # The session's own values, put back after each attempt: a RESET would drop what the caller set (GH-7 D7)
+            prior = session_settings() if building else None
+            for i, (memory, workers) in enumerate(building):
                 try:
                     self.conn.execute("SET statement_timeout = 0")  # a build takes as long as it takes (M1-06)
                     if memory:
                         self.conn.execute(sql.SQL("SET maintenance_work_mem = {}").format(sql.Literal(memory)))
                     if workers is not None:
                         self.conn.execute(sql.SQL("SET max_parallel_maintenance_workers = {}").format(sql.Literal(workers)))
+                    self.conn.execute("SET client_min_messages = notice")  # pgvector's NOTICE (GH-7)
                     try:
-                        self.conn.execute(create)
+                        create_watched(warn=i == 0)
                     except Exception:
                         # A failed concurrent build leaves an invalid index behind; clear it while we still can.
                         try:
@@ -5069,16 +5437,12 @@ class Ledger:
                     break
                 except psycopg.Error as e:
                     if i + 1 < len(attempts) and _short_of_shared_memory(e):
-                        log.warning("the search index build for %s ran short of shared memory (%s); retrying without "
-                                    "parallel workers. Give the database more /dev/shm to build in parallel", model, e)
+                        short(e)
                         continue
+                    limited(e)
                     raise
                 finally:
-                    self.conn.execute("RESET statement_timeout")
-                    if memory:
-                        self.conn.execute("RESET maintenance_work_mem")
-                    if workers is not None:
-                        self.conn.execute("RESET max_parallel_maintenance_workers")
+                    put_back(prior, False)
             if build_name != name:  # the replacement is built: it takes the name, the old index goes
                 swap(drop)
             else:
@@ -5090,17 +5454,101 @@ class Ledger:
             _forget_search_cfg(self.schema())
         return out
 
-    def _build_memory(self, rows: int, dim: int, m: int) -> str | None:
-        """maintenance_work_mem for an HNSW build of `rows` vectors: about the graph's size (the 16-bit vectors plus
-        2m neighbours each, with overhead), capped by RECEIPTDB_INDEX_BUILD_MEMORY_MB; None (keep the server's)
-        when that's no more than the server already allows, or the setting is 0."""
-        cap = config.get("RECEIPTDB_INDEX_BUILD_MEMORY_MB")
-        if not cap:
-            return None
-        want = min(int(rows * (2 * dim + 16 * m + 100) * 1.2 / 2**20) + 64, cap)  # MB (16-bit values)
-        current_kb = int(self.conn.execute(
-            "SELECT setting FROM pg_settings WHERE name = 'maintenance_work_mem'").fetchone()["setting"])
-        return f"{want}MB" if want * 1024 > current_kb else None
+    def _build_memory(self, rows: int, dim: int, m: int, given: str | None = None) -> dict:
+        """The memory for an HNSW build of `rows` vectors (those the index will hold) at `m` (GH-7): `needed_mb`, what
+        holds the whole graph (`annbuild.build_need_mb`: pgvector's own allocation, plus 5% and 64 MB), and `memory`,
+        the maintenance_work_mem to set (None: the server's stays), by `annbuild.build_ask`: the need, up to
+        RECEIPTDB_INDEX_BUILD_MEMORY_MB or the server's own setting, whichever is larger; 0 leaves the server's. `cap`
+        says where the bound came from: `setting`, `server`, or `caller` for a `given` maintenance_work_mem, which is
+        used as it is. `server_mb` is the server's setting."""
+        need = annbuild.build_need_mb(rows, dim, m)
+        server_mb = int(self.conn.execute(
+            "SELECT setting FROM pg_settings WHERE name = 'maintenance_work_mem'").fetchone()["setting"]) // 1024
+        if given is not None:
+            return {"memory": given, "needed_mb": need, "cap": "caller", "server_mb": server_mb}
+        ask, cap = annbuild.build_ask(need, config.get("RECEIPTDB_INDEX_BUILD_MEMORY_MB"), server_mb)
+        return {"memory": None if ask is None else f"{ask}MB", "needed_mb": need, "cap": cap, "server_mb": server_mb}
+
+    def ann_build_plan(self, model: str | None = None, m: int | None = None, ef_construction: int | None = None,
+                       maintenance_work_mem: str | None = None) -> dict:
+        """What a build of `model`'s index (the active model's by default) would do, building nothing (`receipt index
+        build --dry-run`, GH-7): `vectors` (those the index would hold), the graph's `m` and `ef_construction` as the
+        build would pick them, the memory `needed_mb` and `memory_mb` given (from the cap, `cap`), `in_memory_share`
+        (the share of the graph that would be built in memory), and `parallel`: the workers a build may plan
+        (`max_parallel_maintenance_workers`), the dynamic shared memory a parallel build reserves at its start
+        (`shm_mb`: all of its memory, in /dev/shm with `dynamic_shared_memory_type` posix) and whether the server's
+        `min_dynamic_shared_memory` may cover it (it is shared with every parallel query, so may, not does).
+        Arithmetic and pg_settings only."""
+        model = model or self.active_model()
+        dim = self._model_dim(model) if model else None
+        if dim is None:
+            raise ReceiptError(f"no {model} vectors to index yet" if model else "nothing embedded yet")
+        counted = self.conn.execute("SELECT count(*) AS n, count(*) FILTER (WHERE NOT retired) AS live FROM vectors "
+                                    "WHERE model = %s", (model,)).fetchone()
+        row = self.conn.execute("SELECT value FROM settings WHERE key = %s", (f"ann_built:{model}",)).fetchone()
+        before = json.loads(row["value"]) if row else {}
+        if m is None and ef_construction is None and before.get("m_chosen"):  # as create_ann_index keeps a choice
+            m, ef_construction = before.get("m"), before.get("ef_construction")
+        pick = _ann_pick(counted["n"])
+        m, ef_construction = m or pick[0], ef_construction or pick[1]
+        plan = self._build_memory(counted["live"], dim, m, maintenance_work_mem)
+        if plan["memory"] is None:
+            memory_mb = plan["server_mb"]
+        elif plan["cap"] == "caller":  # as the server reads it (a bare number is kB there), then rolled back
+            read: list[int] = []
+            with self.conn.transaction():
+                self.conn.execute(sql.SQL("SET LOCAL maintenance_work_mem = {}").format(sql.Literal(maintenance_work_mem)))
+                read.append(int(self.conn.execute("SELECT setting FROM pg_settings WHERE name = 'maintenance_work_mem'"
+                                                  ).fetchone()["setting"]) // 1024)
+                raise psycopg.Rollback()
+            memory_mb = read[0]
+        else:
+            memory_mb = int(plan["memory"][:-2])
+        settings = {r["name"]: r["setting"] for r in self.conn.execute(
+            "SELECT name, setting FROM pg_settings WHERE name IN ('max_parallel_maintenance_workers', "
+            "'dynamic_shared_memory_type', 'min_dynamic_shared_memory')").fetchall()}
+        workers = int(settings.get("max_parallel_maintenance_workers") or 0)
+        pool = int(settings.get("min_dynamic_shared_memory") or 0)  # MB
+        graph = annbuild.graph_mb(counted["live"], dim, m)
+        return {"model": model, "vectors": counted["live"], "dim": dim, "m": m, "ef_construction": ef_construction,
+                "needed_mb": plan["needed_mb"], "memory_mb": memory_mb, "cap": plan["cap"],
+                "in_memory_share": round(min(1.0, memory_mb / graph), 2) if graph else 1.0,
+                "parallel": {"workers": workers, "dynamic_shared_memory_type": settings.get("dynamic_shared_memory_type"),
+                             "shm_mb": memory_mb if workers else 0, "min_dynamic_shared_memory_mb": pool,
+                             "pool_may_cover": bool(workers) and pool >= memory_mb}}
+
+    def probe_build_memory(self, memory_mb: int) -> dict:
+        """Whether the database grants a parallel index build `memory_mb` of dynamic shared memory (`receipt index
+        build --dry-run --probe`, GH-7): a ten-row unlogged table that plans a worker, and an HNSW build of it at that
+        memory, all inside one transaction that is rolled back, so nothing is left whatever happens to the client. A
+        short /dev/shm fails it in milliseconds (53100). The probe really reserves that memory for a moment: past a
+        container's memory limit that can end the database (an out-of-memory kill), so it is asked for, never implied.
+        Returns `granted` (None when nothing was asked: the server plans no parallel workers,
+        max_parallel_maintenance_workers 0, so no build takes shared memory), and the `sqlstate` and `error` when not.
+        It needs CREATE on the schema and a primary: a role without it, or a standby, is told so."""
+        if self._in_transaction():
+            raise ReceiptError("the build memory probe runs in a transaction of its own: call it outside one")
+        out = {"memory_mb": int(memory_mb), "granted": None, "sqlstate": None, "shared_memory": None, "error": None}
+        workers = int(self.conn.execute("SELECT setting FROM pg_settings WHERE name = "
+                                        "'max_parallel_maintenance_workers'").fetchone()["setting"])
+        if not workers:  # the plan says no parallel build: forcing a worker would ask what no build asks
+            return {**out, "error": "not probed: max_parallel_maintenance_workers is 0, so builds take no shared memory"}
+        table = sql.Identifier(f"receiptdb_build_probe_{self.conn.info.backend_pid}")
+        try:
+            with self.conn.transaction():
+                self.conn.execute(sql.SQL("CREATE UNLOGGED TABLE {} (v halfvec(3)) WITH (parallel_workers = 1)").format(table))
+                self.conn.execute(sql.SQL("INSERT INTO {} SELECT ARRAY[random(), random(), random()]::halfvec(3) "
+                                          "FROM generate_series(1, 10)").format(table))
+                self.conn.execute(sql.SQL("SET LOCAL maintenance_work_mem = {}").format(sql.Literal(f"{int(memory_mb)}MB")))
+                self.conn.execute(sql.SQL("CREATE INDEX ON {} USING hnsw (v halfvec_cosine_ops)").format(table))
+                raise psycopg.Rollback()
+        except (psycopg.errors.InsufficientPrivilege, psycopg.errors.ReadOnlySqlTransaction) as e:
+            return {**out, "sqlstate": e.sqlstate, "error": "not probed: the probe needs CREATE on the schema, and a "
+                                                            "primary (not a standby)"}
+        except psycopg.Error as e:
+            return {**out, "granted": False, "sqlstate": e.sqlstate, "shared_memory": annbuild.shared_memory_failure(e),
+                    "error": (str(e).strip().splitlines() or [type(e).__name__])[0][:300]}
+        return {**out, "granted": True}
 
     def drop_ann_index(self, model: str) -> None:
         """Drop `model`'s HNSW index (concurrently, outside a transaction); searches with it go exact."""
@@ -5130,8 +5578,7 @@ class Ledger:
         (marked now) and `rebuilt`."""
         if min_share is None:
             min_share = config.get("RECEIPTDB_INDEX_PRUNE_SHARE")
-        models = [model] if model else [r["model"] for r in self.conn.execute(
-            "SELECT DISTINCT model FROM vectors ORDER BY model").fetchall()]
+        models = [model] if model else self._vector_models()
         out: dict = {}
         for m in models:
             row = self.conn.execute(
@@ -5159,7 +5606,8 @@ class Ledger:
                            WHERE v.id = d.id""", (window,)).rowcount
             out[m]["retired"] = retired
             if self._ann_index_valid(m) is not None:  # a missing index leaves them out when it's built
-                out[m]["rebuilt"] = self.create_ann_index(m, rebuild=True)["replaced"]
+                with self._build_turn(f"the rebuild of the {m} index after pruning"):  # one build at a time (GH-14)
+                    out[m]["rebuilt"] = self.create_ann_index(m, rebuild=True)["replaced"]
             self._log("prune_index", None, model=m, retired=retired, rebuilt=out[m]["rebuilt"])
         return out
 
@@ -5220,6 +5668,266 @@ class Ledger:
         row = self.conn.execute("SELECT value FROM settings WHERE key = %s", (f"ann_dim:{model}",)).fetchone()
         return int(row["value"]) if row else None
 
+    def retire_for_search(self, batch: int = 5000, full: bool = False, full_after: float | None = None,
+                          max_rows: int | None = None, pause: float | None = None) -> dict:
+        """Take passages and vectors that are no longer active out of what search reads (finding GH-12).
+
+        **Passages** (retracted, superseded, stale or held: PASSAGE_RETIRABLE) are marked `search_retired` (migration
+        0038), which moves each one's full-text entry from `records_fts_live_idx`, which current search reads, to
+        `records_fts_retired_idx`, which only point-in-time search adds; VACUUM then drops the dead entry from the live
+        index. **Vectors** of retracted, superseded or held embeddings are marked `retired` (0009) for a model with no
+        search index (an exact search then skips them through `vectors_live_idx`); a model with an index is left to
+        `prune_index`, which rebuilds it without them (0009's path: marking under a live HNSW index would leave its
+        graph for VACUUM to repair). Nothing is built, so there is no share to wait for, as `prune_index` waits. Each
+        mark is one row update, in short transactions of `batch`, never inside a cascade, so status changes stay HOT
+        updates; a row a running cascade or restore holds is skipped (`FOR NO KEY UPDATE SKIP LOCKED`) and taken by a
+        later run. A record active again is back at once (triggers).
+
+        What it reads: the status changes since the last run (`status_history` by its key, from the watermark in
+        `settings`, `search_retire_seq`), not every live passage (the first run reads the whole history). The watermark
+        is commit-safe: it moves to the sequence value a run read only once every transaction that could hold a lower
+        seq has ended (a later run's snapshot xmin past that run's xmax), and stays below the first change of a record a
+        lock kept from the run; a transaction left open holds it back, never skips it. A run whose history the archive
+        took first (`status_history_archived_seq`, recorded by `archive_events`), and `full=True`, walk every live
+        passage and every embedding of a model with no index instead.
+
+        One run at a time a schema (a session advisory lock): another returns at once with `busy`. Returns `retired`
+        (passages marked), `vectors_retired`, `busy`, `full` (whether it walked every live passage), `read` (records
+        looked at) and `caught_up` (false: a later run has more to read, a commit still to wait for or a lock skipped).
+        The server runs it in the background (RECEIPTDB_SEARCH_RETIRE_INTERVAL, and a full walk every
+        RECEIPTDB_SEARCH_RETIRE_FULL_INTERVAL); `receipt index prune` runs it before `prune_index`."""
+        out = {"retired": 0, "vectors_retired": 0, "busy": False, "full": full, "read": 0, "caught_up": False,
+               "held_seconds": 0.0}
+        if not self.conn.execute("SELECT pg_try_advisory_lock(hashtext('receiptdb:retire'), hashtext(current_schema())) "
+                                 "AS ok").fetchone()["ok"]:
+            return {**out, "busy": True}
+        try:
+            if max_rows is None:
+                max_rows = config.get("RECEIPTDB_SEARCH_RETIRE_MAX_ROWS")
+            if pause is None:
+                pause = config.get("RECEIPTDB_SEARCH_RETIRE_PAUSE")
+            return self._retire_for_search(out, batch, full, full_after, max_rows or 0, pause or 0.0)
+        finally:
+            self.conn.execute("SELECT pg_advisory_unlock(hashtext('receiptdb:retire'), hashtext(current_schema()))")
+
+    def _retire_for_search(self, out: dict, batch: int, full: bool, full_after: float | None, max_rows: int = 0,
+                           pause: float = 0.0) -> dict:
+        self._retire_held = 0.0  # `_warn_held_mark` sets it when the watermark waits
+        # The commit-safe watermark (GH-12's reviews, M-A). The invariant: a status change's history row takes its seq
+        # inside a transaction that already has an xid (the status trigger runs after the update of `records`, which
+        # assigned it; in a subtransaction the top-level xid comes first), and xids are assigned in increasing order.
+        # So any writer holding a seq at or below the value this run reads got its xid before its seq, hence before this
+        # run's own xid, taken after that read (`pg_current_xact_id()`, which assigns one; at the run's end, by a run
+        # that stores a new pending value). A later run whose
+        # snapshot xmin is above that xid knows every such writer has ended (committed, aborted, or a prepared
+        # transaction resolved: xmin counts those too), and reads from the old mark what they committed: only then does
+        # the watermark move to the value. Until then the rows above the watermark are read again each run, and a
+        # transaction left open holds the mark back, never past it. (A snapshot's xmax is no bound: it is one past the
+        # newest *completed* xid, and an open writer's can be above it, as Fable's second check showed.)
+        settings = {r["key"]: r["value"] for r in self.conn.execute(
+            """SELECT key, value FROM settings
+               WHERE key IN ('search_retire_seq', 'search_retire_pending', 'status_history_archived_seq',
+                             'search_retire_full_at', 'search_retire_full_cursor')""")}
+        mark = int(settings["search_retire_seq"]) if "search_retire_seq" in settings else None
+        # (seq, the run's xid, when): the seq value and the xid a later run's snapshot xmin must pass (above). A pair
+        # from the first version (seq:xmax) is read as a pending value to wait on once more: harmless.
+        parts = settings["search_retire_pending"].split(":") if "search_retire_pending" in settings else []
+        pending = (int(parts[0]), int(parts[1]), float(parts[2])) if len(parts) == 3 else None  # an older form: dropped
+        archived = int(settings["status_history_archived_seq"]) if "status_history_archived_seq" in settings else None
+        last = self.conn.execute("SELECT pg_sequence_last_value(pg_get_serial_sequence('status_history', 'seq')) AS v"
+                                 ).fetchone()["v"] or 0  # read before this run's xid, by its own statement
+        # A mark past the sequence (a partial restore, a sequence reset) would skip every change until the sequence
+        # caught up with it: say so, forget it and the pending value, and walk every live passage instead.
+        if mark is not None and mark > last:
+            log.warning("schema %s: the search-retirement watermark (%d) is past the status history's sequence (%d), as "
+                        "after a partial restore or a sequence reset: it is reset and every live passage checked",
+                        self.schema(), mark, last)
+            self.conn.execute("DELETE FROM settings WHERE key IN ('search_retire_seq', 'search_retire_pending', "
+                              "'search_retire_full_cursor')")
+            mark, pending, full = None, None, True
+            settings.pop("search_retire_full_cursor", None)
+        snap = self.conn.execute("SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS xmin, "
+                                 "pg_snapshot_xmax(pg_current_snapshot())::text AS xmax").fetchone()
+        xmin = int(snap["xmin"])
+        # A pending xid from another cluster (a pg_dump restored, a blue/green switch) can be any number, and one
+        # above this cluster's would hold the mark for good. Ours never is: the run that stored it had completed, so
+        # its xid is below every later snapshot's xmax. One at or above it is dropped, and this run starts afresh.
+        if pending is not None and pending[1] >= int(snap["xmax"]):
+            log.info("schema %s: a search-retirement watermark from another database cluster was dropped",
+                     self.schema())
+            pending = None
+        promotable = pending is not None and xmin > pending[1]
+        if pending is not None and not promotable:
+            self._warn_held_mark(pending)
+        # History the archive took before this ledger read it (`archive_events` records the highest seq it deleted):
+        # then walk every live passage. A ledger archived before that record existed has none: its first run, with
+        # history missing from the start, walks too.
+        if archived is not None:
+            full = full or archived > (mark or 0)
+        elif mark is None:
+            lowest = self.conn.execute("SELECT min(seq) AS s FROM status_history").fetchone()["s"]
+            full = full or (lowest is not None and lowest > 1 and self.conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM settings WHERE key = 'events_archived_before') AS a").fetchone()["a"])
+        # The safety net (`full_after` seconds, the server's RECEIPTDB_SEARCH_RETIRE_FULL_INTERVAL): a full walk that
+        # often, timed from the ledger's first run, by the database's clock.
+        now = self.conn.execute("SELECT extract(epoch FROM now())::float8 AS t").fetchone()["t"]
+        if full_after and full_after > 0:
+            if "search_retire_full_at" not in settings:
+                self._set_retire_setting("search_retire_full_at", str(now))
+            elif now - float(settings["search_retire_full_at"]) >= full_after:
+                full = True
+        # A full walk a cap stopped goes on where it stopped (the next run walks on from that record's key), not from
+        # the start: a capped `--full` or daily walk reads each passage once.
+        # The cursor carries the walk's first run's watermark too ("<key>|<mark>"): the commit-safe value when the walk
+        # began, which the walk covers (every passage committed by then). The runs of a walk never move the watermark;
+        # the one that finishes sets it to that value, so the history read on from there covers whatever changed
+        # while the walk went on, behind its cursor too (Fable's check of a7ffb2e9).
+        walk_from = walk_mark = None
+        if "search_retire_full_cursor" in settings:
+            walk_from, bar, start = settings["search_retire_full_cursor"].rpartition("|")
+            if not bar:  # an older form, the key alone: no watermark to finish with (the walk's end leaves it)
+                walk_from, start = start, ""
+            walk_mark = int(start) if start else None
+            full = True
+        out["full"] = full
+        # Vectors only for models with no index and none being built (`prune_index` owns the indexed ones).
+        bare = [m for m in self._vector_models()
+                if self._ann_index_valid(m) is None and not self._ann_building(m)]
+        eligible = """SELECT r.id, r.fts IS NOT NULL AS passage FROM records r
+                      WHERE r.id = ANY(%(w)s)
+                        AND ((r.fts IS NOT NULL AND NOT r.search_retired AND r.status = ANY(%(p)s))
+                             OR (r.kind = 'embedding' AND r.embedding_model = ANY(%(bare)s) AND r.status = ANY(%(v)s)
+                                 AND EXISTS (SELECT 1 FROM vectors v WHERE v.id = r.id AND NOT v.retired)))"""
+        skipped: list[str] = []
+        cursor_seq, cursor_id, read, capped = mark or 0, (walk_from or "") if full else "", 0, False
+        while True:
+            # Paced (GK-2): a pause between batches that wrote (RECEIPTDB_SEARCH_RETIRE_PAUSE), and at most `max_rows`
+            # marked a run (RECEIPTDB_SEARCH_RETIRE_MAX_ROWS), the rest left to the next run: the first run after an
+            # upgrade writes about 4 KB of WAL a passage with its vector, which would otherwise come all at once.
+            if max_rows and out["retired"] + out["vectors_retired"] >= max_rows:
+                capped = True
+                break
+            with self.conn.transaction():
+                if full:  # every live passage, and every embedding of a model with no index, in key order
+                    window = [r["id"] for r in self.conn.execute(
+                        """SELECT id FROM records WHERE id > %s AND ((fts IS NOT NULL AND NOT search_retired)
+                                                                     OR (kind = 'embedding' AND embedding_model = ANY(%s)))
+                           ORDER BY id LIMIT %s""", (cursor_id, bare, batch)).fetchall()]
+                    if not window:
+                        break
+                    cursor_id = window[-1]
+                else:
+                    changes = self.conn.execute(
+                        "SELECT seq, record_id FROM status_history WHERE seq > %s ORDER BY seq LIMIT %s",
+                        (cursor_seq, batch)).fetchall()
+                    if not changes:
+                        break
+                    cursor_seq = changes[-1]["seq"]
+                    window = list(dict.fromkeys(c["record_id"] for c in changes))
+                read += len(window)
+                # What is to be marked now, and of it what this run could lock: the rest a cascade or a restore holds.
+                # Statements by key, with lists in between (one statement joining CTEs to each other planned nested loops).
+                args = {"w": window, "p": list(PASSAGE_RETIRABLE), "v": list(VECTOR_RETIRABLE), "bare": bare}
+                wanted = {r["id"] for r in self.conn.execute(eligible, args).fetchall()}
+                if not wanted:
+                    continue
+                locked = self.conn.execute(sql.SQL("{} FOR NO KEY UPDATE OF r SKIP LOCKED").format(sql.SQL(eligible)),
+                                           args).fetchall()
+                skipped += sorted(wanted - {r["id"] for r in locked})
+                ids = [r["id"] for r in locked if r["passage"]]
+                if ids:
+                    out["retired"] += self.conn.execute(
+                        "UPDATE records SET search_retired = true WHERE id = ANY(%s) AND NOT search_retired", (ids,)).rowcount
+                ids = [r["id"] for r in locked if not r["passage"]]
+                if ids:
+                    out["vectors_retired"] += self.conn.execute(
+                        "UPDATE vectors SET retired = true WHERE id = ANY(%s) AND NOT retired", (ids,)).rowcount
+            if pause > 0 and locked:
+                time.sleep(pause)
+        out["read"] = read
+        out["capped"] = capped
+        # The first change of a record a lock kept from this run: no watermark this run sets or carries goes past it.
+        skip_floor = None
+        if skipped:
+            first = self.conn.execute("SELECT min(seq) AS s FROM status_history WHERE record_id = ANY(%s)",
+                                      (skipped,)).fetchone()["s"]
+            if first is not None:
+                skip_floor = first - 1
+        if full and capped:
+            first_mark = walk_mark if walk_from is not None else (pending[0] if promotable else mark)
+            if skip_floor is not None:  # a walk run that skipped a locked row: the finishing run must not pass it
+                first_mark = None if first_mark is None else min(first_mark, skip_floor)  # None stays None: not safe
+            self._set_retire_setting("search_retire_full_cursor",
+                                     f"{cursor_id}|{'' if first_mark is None else first_mark}")
+        elif full and walk_from is not None:
+            self.conn.execute("DELETE FROM settings WHERE key = 'search_retire_full_cursor'")
+        if full and not skipped and not capped:  # a complete walk: one that skipped locked rows doesn't count as the safety net
+            self._set_retire_setting("search_retire_full_at", str(now))
+        elif full and full_after:  # incomplete (a row lock held long): the next try in an hour, not on every retry
+            self._set_retire_setting("search_retire_full_at", str(now - full_after + min(3600.0, full_after)))
+        # The new watermark: the pending sequence value once its transactions have all ended, never past the first
+        # change of a record a lock kept from this run; the pending pair replaced once it is promoted (or with none).
+        start_mark = pending[0] if promotable else mark  # this run's commit-safe value, taken before it read anything
+        new = start_mark
+        if full:
+            if walk_from is not None:  # a walk's later run: the value from when the walk began, once it finishes
+                start_mark = walk_mark
+            new = mark if capped else start_mark
+        elif capped:  # never past what this run read: the next run goes on from there
+            new = min(new, cursor_seq) if new is not None else None
+        if new is not None and skip_floor is not None:  # incremental runs too, capped or not
+            new = min(new, skip_floor)
+        if new is not None and new != mark:
+            self._set_retire_setting("search_retire_seq", str(new))
+        # A quiet look (nothing since the pending value, the mark already there) writes nothing and takes no xid
+        # (GK-4): the pending value stands.
+        quiet = promotable and pending[0] == last and new == last and not skipped and not capped
+        if (promotable or pending is None) and not quiet:
+            # The run's own xid, taken after its read of the sequence (any later moment bounds the same writers), and
+            # only by a run that stores it: a held run assigns none.
+            own = int(self.conn.execute("SELECT pg_current_xact_id()::text AS x").fetchone()["x"])
+            self._set_retire_setting("search_retire_pending", f"{last}:{own}:{now}")
+        # Caught up: the watermark covers every change there is, and nothing was skipped. Otherwise the server runs
+        # again soon (`receiptdb.search_retirement`): a change committed late, or a record a lock kept, is read then.
+        out["caught_up"] = not skipped and not capped and new is not None and new >= last
+        out["held_seconds"] = round(self._retire_held, 1)
+        if out["retired"] or out["vectors_retired"]:
+            self._log("retire_for_search", None, retired=out["retired"], vectors=out["vectors_retired"], full=full)
+        return out
+
+    def _warn_held_mark(self, pending: tuple) -> None:
+        """The watermark waits on a transaction left open (GH-12): say so, once an hour a schema, with how long it has
+        waited and the oldest open transaction's age; `held_seconds` goes in the run's result for the metric."""
+        row = self.conn.execute(
+            """SELECT extract(epoch FROM now())::float8 AS now,
+                      (SELECT extract(epoch FROM now() - least(
+                           (SELECT min(xact_start) FROM pg_stat_activity WHERE backend_xid IS NOT NULL),
+                           (SELECT min(prepared) FROM pg_prepared_xacts))))::float8 AS oldest""").fetchone()
+        held = row["now"] - pending[2] if pending[2] is not None else 0.0
+        self._retire_held = held
+        key = self.schema()
+        last = _RETIRE_HELD_WARNED.get(key)
+        if held >= 600 and (last is None or time.monotonic() - last >= 3600):
+            _RETIRE_HELD_WARNED[key] = time.monotonic()
+            log.warning("schema %s: taking retracted records out of what search reads has waited %.0f s for an open "
+                        "transaction (the oldest open one is %.0f s old); end it, or a prepared transaction, to let "
+                        "it through", key, held, row["oldest"] or 0.0)
+
+    def _vector_models(self) -> list[str]:
+        """The models `vectors` holds, by a skip scan over `vectors_model_idx` (one index probe a model, GK-3), not a
+        scan of every vector."""
+        return [r["model"] for r in self.conn.execute(
+            """WITH RECURSIVE m AS (
+                   SELECT (SELECT model FROM vectors ORDER BY model LIMIT 1) AS model
+                   UNION ALL
+                   SELECT (SELECT v.model FROM vectors v WHERE v.model > m.model ORDER BY v.model LIMIT 1) FROM m
+                   WHERE m.model IS NOT NULL)
+               SELECT model FROM m WHERE model IS NOT NULL""").fetchall()]
+
+    def _set_retire_setting(self, key: str, value: str) -> None:
+        self.conn.execute("""INSERT INTO settings (key, value) VALUES (%s, %s)
+                             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value""", (key, value))
+
     def search_vector(
         self, vector: list[float], model: str, policy: Policy | None = None, k: int = 5, meta: dict | None = None,
         side_index: bool = False,
@@ -5257,9 +5965,13 @@ class Ledger:
         dim = int(cfg[f"ann_dim:{model}"]) if f"ann_dim:{model}" in cfg else None
         if policy is not None and policy.point_in_time:
             dim = None  # replay may need retired vectors, which the index leaves out: search exactly
+        # The vectors an exact search reads: outside point-in-time, only those not retired (`prune_index`), through
+        # `vectors_live_idx` (migration 0039), so a retracted vector a prune took out is never read (GH-12). A retired
+        # vector's record is never active, so this changes no result.
+        live = "" if policy is not None and policy.point_in_time else " AND NOT v.retired"
         if dim is None:
             distance = "v.embedding <=> %(q)s::halfvec"
-            where.append("v.model = %(model)s")
+            where.append("v.model = %(model)s")  # (`live` goes where `v` is the table, not the candidates)
         else:
             # Match the partial HNSW index: same expression, the model as a literal and `NOT retired` in the
             # predicate. A retired vector's record is never active, so this changes no result.
@@ -5289,13 +6001,29 @@ class Ledger:
                     ORDER BY {order}
                     LIMIT {limit}"""
 
-        # A search that matches little (fewer than SELECTIVE_ROWS embeddings pass the caller's access check and
-        # filters) runs filter-first below, with or without an index: filtering every vector's record first and
-        # then computing distances for the few that remain beats both an index scan that comes back short and
-        # an exact scan of every vector.
-        selective = self._few_readable(policy or Policy(), model, meta)
+        # A search that matches little (fewer than SELECTIVE_ROWS embeddings, or RECEIPTDB_SEARCH_SELECTIVE_SHARE of
+        # the model's vectors where that is more, pass the caller's access check and filters) runs filter-first
+        # below, with or without an index: filtering every vector's record first and then computing distances for
+        # the few that remain beats both an index scan that comes back short (or, at 10M vectors, full but with
+        # the wrong rows: GH-17) and an exact scan of every vector.
         rows: list = []
         done = False
+        if dim is not None and self._few_readable(policy or Policy(), model, meta, _corpus_rows(cfg, model), k=k,
+                                                  exact=True):
+            # Past the filter-first budget and short through the index: the exact search alone (the mark's note).
+            return self._hits(self._filter_first(policy or Policy(), meta, params, None))
+        selective = self._few_readable(policy or Policy(), model, meta, _corpus_rows(cfg, model), k=k)
+        if selective and dim is not None:
+            # Exact, unless more rows match the caller's access than SELECTIVE_EXAMINE_ROWS before validity, or as
+            # many as RECEIPTDB_SEARCH_SELECTIVE_MAX are valid (a count that stopped at its examined bound can't
+            # tell, and a short scan's mark allows up to the ceiling): then the index, and the verdict is "many".
+            got = self._filter_first(policy or Policy(), meta, params, SELECTIVE_EXAMINE_ROWS,
+                                     max(_selective_threshold(_corpus_rows(cfg, model)), _selective_max()))
+            if got is None:
+                selective = self._few_readable(policy or Policy(), model, meta, _corpus_rows(cfg, model), k=k,
+                                               record=False)
+            else:
+                rows, done = got, True
         if dim is None and not selective:
             # No index, and the caller reads plenty: take the nearest n vectors by distance alone (a top-n sort
             # of ids and distances), then check those, growing n until k pass. The one-query form sorted every
@@ -5311,31 +6039,41 @@ class Ledger:
             # is the subquery's with the passage's ID after: an incremental sort within each embedding, no more.
             params["n"] = k * 4
             while params["n"] <= CANDIDATES_MAX:
-                rows = self.conn.execute(
-                    f"""SELECT p.id, p.kind, p.payload, p.meta, e.trust, e.license, e.ai_generated, e.unknown_provenance, e.pii, e.origins,
+                # Composed (psycopg.sql): the distance expression, the filters and `live` are this code's own text.
+                rows = self.conn.execute(sql.SQL(
+                    """SELECT p.id, p.kind, p.payload, p.meta, e.trust, e.license, e.ai_generated, e.unknown_provenance, e.pii, e.origins,
                                e.acl, e.subjects, e.valid_from, e.valid_to, e.egress, v.distance
                         FROM (SELECT id COLLATE "C" AS id, model, {distance} AS distance FROM vectors v
-                              WHERE v.model = %(model)s ORDER BY distance, id LIMIT %(n)s) v
+                              WHERE v.model = %(model)s{live} ORDER BY distance, id LIMIT %(n)s) v
                         JOIN records e ON e.id = v.id COLLATE "default"
                         JOIN edges ed ON ed.child = e.id
                         JOIN records p ON p.id = ed.parent
-                        WHERE {' AND '.join(where)}
+                        WHERE {where}
                         ORDER BY v.distance, v.id, p.id COLLATE "C"
-                        LIMIT %(k)s""", params).fetchall()
+                        LIMIT %(k)s""").format(distance=sql.SQL(distance), live=sql.SQL(live),
+                                               where=sql.SQL(" AND ".join(where))), params).fetchall()
                 if len(rows) >= k:
                     break
                 # Short, but were the candidates already every vector of the model? Then there are no more.
-                if self.conn.execute("SELECT count(*) AS c FROM (SELECT 1 FROM vectors WHERE model = %(model)s "
-                                     "LIMIT %(n)s + 1) s", params).fetchone()["c"] <= params["n"]:
+                if self.conn.execute(sql.SQL("SELECT count(*) AS c FROM (SELECT 1 FROM vectors v WHERE v.model = %(model)s{} "
+                                             "LIMIT %(n)s + 1) s").format(sql.SQL(live)), params).fetchone()["c"] <= params["n"]:
                     break
                 params["n"] *= 16
             else:
-                rows = self.conn.execute(query(distance, where, order='distance, v.id COLLATE "C", p.id COLLATE "C"'), params).fetchall()
+                rows = self.conn.execute(query(distance, where + (["NOT v.retired"] if live else []),
+                                               order='distance, v.id COLLATE "C", p.id COLLATE "C"'), params).fetchall()
             self._exact_search_ran(model, time.perf_counter() - started)
             done = True  # fewer than k rows here means there are no more, not that the scan stopped short
         elif dim is not None and not selective:
             # Keep scanning the index until enough rows pass the filters, in exact distance order.
             ef = max(self._ann_breadth(cfg, model)[0], k)
+            # Relaxed order for a caller whose access or filters leave rows out (ANN_SETTINGS' note): the scan
+            # returns rows only roughly by distance, so the k are re-ranked exactly, through a materialized CTE (a
+            # real sort, which the planner can't skip as satisfied by the index), ties by the passage's ID.
+            pol = policy or Policy()
+            relaxed = not (pol.bypass_acl and not (meta or pol.kinds or pol.destination or pol.commercial_use
+                                                   or not pol.allow_pii or not pol.allow_ai_generated
+                                                   or not pol.allow_unknown_provenance or TRUST_LEVELS[pol.min_trust] > 0))
             # RECEIPTDB_SEARCH_GENERIC_PLAN: the LIMIT in the text, so the one plan is costed for about k rows. As a
             # parameter, a generic plan costs it as a tenth of the rows (36,766 against 513 at 200k vectors), the
             # reason Postgres kept planning afresh, and a join chosen for that many rows could be a worse one at scale.
@@ -5346,7 +6084,12 @@ class Ledger:
             # against 21.0 for the k mix 5/10/25/50). The outer ORDER BY makes distance order an SQL guarantee, not a
             # plan shape's: the subquery's order already satisfies it, so the planner adds no Sort node, with
             # enable_sort on or off, and ties keep the order the switch off returns them in.
-            if _generic_plan() and k >= 0:  # a negative k keeps the parameter: Postgres refuses it, as before
+            if relaxed:
+                inner = query(distance, where, str(_ann_limit(k)) if k >= 0 else "%(k)s")  # one text, either switch
+                rows = self._ann_rows(f"WITH s AS MATERIALIZED ({inner}) "
+                                      'SELECT * FROM s ORDER BY s.distance + 0, s.id COLLATE "C" LIMIT %(k)s',
+                                      params, ef, relaxed=True)
+            elif _generic_plan() and k >= 0:  # a negative k keeps the parameter: Postgres refuses it, as before
                 rows = self._ann_rows(f"SELECT * FROM ({query(distance, where, str(_ann_limit(k)))}) s "
                                       "ORDER BY s.distance LIMIT %(k)s",
                                       params, ef)
@@ -5356,24 +6099,75 @@ class Ledger:
             # The index scan stops after hnsw.max_scan_tuples candidates, so with a very selective
             # filter (a caller who can read little) it can come back short. Search exactly instead:
             # this expression and predicate don't match the index.
-            # Filter first (the readable set is small here), then compute distances for those rows only.
-            exact = _search_where(policy or Policy(), meta, params, prefilter=True)
-            rows = self.conn.execute(
-                f"""WITH readable AS MATERIALIZED (
-                        SELECT p.id, p.kind, p.payload, p.meta, e.id AS eid, e.trust, e.license, e.ai_generated,
-                               e.unknown_provenance, e.pii, e.origins, e.acl, e.subjects, e.valid_from, e.valid_to, e.egress
-                        FROM records e
-                        JOIN edges ed ON ed.child = e.id
-                        JOIN records p ON p.id = ed.parent
-                        WHERE e.kind = 'embedding' AND e.embedding_model = %(model)s AND {' AND '.join(exact)})
-                    SELECT r.*, v.embedding <=> %(q)s::halfvec AS distance
-                    FROM readable r JOIN vectors v ON v.id = r.eid AND v.model = %(model)s
-                    ORDER BY distance, r.eid COLLATE "C", r.id COLLATE "C"
-                    LIMIT %(k)s""", params).fetchall()
+            if not selective:
+                # The count said "many" (a stale verdict after a revocation, or rows the count can't rule out:
+                # validity windows, a passage whose cascade is in flight), the scan found fewer than k: this caller's
+                # next searches go filter-first at once for _SELECTIVE_TTL, not through another scan to its bound
+                # first (at 400k vectors a scan that comes back short took 1.1 s at 20,000 candidates and 3.2 s at
+                # 100,000, the review of 2026-12-03).
+                self._few_readable(policy or Policy(), model, meta, _corpus_rows(cfg, model), k=k, short=True)
+            rows = self._filter_first(policy or Policy(), meta, params, None)
         return self._hits(rows)
 
-    def _ann_rows(self, statement: str, params: dict, ef: int) -> list:
-        """`statement`'s rows under ANN_SETTINGS, the settings ending with it (M5-37).
+    def _filter_first(self, policy: Policy, meta: dict | None, params: dict, budget: int | None,
+                      cap: int | None = None) -> list | None:
+        """The exact search for a caller who reads few: their readable rows first, then the distance to each of the
+        valid ones (`params`: the search's, with `q` and `k`). With a `budget`, None if more rows than it match the
+        caller's access before validity (`SELECTIVE_EXAMINE_ROWS`), or `cap` or more of them are valid (the
+        ceiling, RECEIPTDB_SEARCH_SELECTIVE_MAX): no index serves the windows, so they are checked on each matching row, and past
+        either the index serves the caller better. Without one (the fallback after a
+        short index scan, or no index), every matching row.
+
+        Only the IDs and distances go through the ordering, and the rows are read for the k that win: carrying
+        every readable row's payload and labels through it spilled (20,000 readable rows wrote 25.5 MB of temp at
+        work_mem 4 MB and 32 MB alike, the review of 2026-12-03). The top k are read again by primary key in the
+        same statement, so under the same snapshot as the filter."""
+        # The embedding's own filters (access, labels, status) find the matching rows, the budget's measure; the
+        # windows mark the valid ones; only those are joined to their passages (status), so an expired row costs
+        # its index entry and heap tuple, not two lookups more. A `kinds` or `meta` filter is on the passage and may
+        # be what leads the plan (records_meta_idx), so then the passage is joined among the matching rows.
+        matching = [_active_where(policy, "e", params)] + _label_where(
+            dataclasses.replace(policy, include_expired=True), "e", params, prefilter=True)
+        passage = _passage_where(policy, meta, params)
+        joined = bool(policy.kinds or meta)
+        validity = _validity_where(policy, "e", params)
+        if budget is not None:
+            params["examine"], params["cap"] = budget, cap if cap is not None else SELECTIVE_ROWS
+        over = ("(SELECT count(*) > %(examine)s OR count(*) FILTER (WHERE valid) >= %(cap)s FROM matching)"
+                if budget is not None else "false")
+        join = "JOIN edges ed ON ed.child = {}.id JOIN records p ON p.id = ed.parent"
+        rows = self._with_settings(
+            f"""WITH matching AS MATERIALIZED (
+                    SELECT {"p.id, " if joined else ""}e.id AS eid,
+                           {"(" + " AND ".join(validity) + ")" if validity else "true"} AS valid
+                    FROM records e {join.format("e") if joined else ""}
+                    WHERE e.kind = 'embedding' AND e.embedding_model = %(model)s
+                      AND {' AND '.join(matching + (passage if joined else []))}
+                    {"LIMIT %(examine)s + 1" if budget is not None else ""}),
+                o AS MATERIALIZED (
+                    SELECT {over} AS over),
+                readable AS MATERIALIZED (
+                    SELECT {"m.id" if joined else "p.id"}, m.eid
+                    FROM matching m {"" if joined else "JOIN edges ed ON ed.child = m.eid JOIN records p ON p.id = ed.parent"}
+                    WHERE m.valid AND NOT (SELECT over FROM o){"" if joined else " AND " + " AND ".join(passage)}),
+                top AS MATERIALIZED (
+                    SELECT r.id, r.eid, v.embedding <=> %(q)s::halfvec AS distance
+                    FROM readable r JOIN vectors v ON v.id = r.eid AND v.model = %(model)s
+                    ORDER BY distance, r.eid COLLATE "C", r.id COLLATE "C"
+                    LIMIT %(k)s)
+                SELECT o.over, p.id, p.kind, p.payload, p.meta, e.trust, e.license, e.ai_generated,
+                       e.unknown_provenance, e.pii, e.origins, e.acl, e.subjects, e.valid_from, e.valid_to, e.egress,
+                       t.distance
+                FROM o LEFT JOIN (top t JOIN records e ON e.id = t.eid JOIN records p ON p.id = t.id) ON true
+                ORDER BY t.distance, t.eid COLLATE "C", t.id COLLATE "C"
+            """, params, lambda generic: _EXACT_SETTINGS, {}, prepared=False)
+        if rows and rows[0]["over"]:
+            return None
+        return [{key: value for key, value in r.items() if key != "over"} for r in rows if r["id"] is not None]
+
+    def _ann_rows(self, statement: str, params: dict, ef: int, relaxed: bool = False) -> list:
+        """`statement`'s rows under ANN_SETTINGS (`_ann_settings`, in relaxed order if `relaxed`), the settings
+        ending with it (M5-37).
 
         On an idle autocommit connection (the server's pool in session mode, `Ledger.connect`) the settings and
         the statement go in one pipeline: the statements before its Sync are one implicit transaction, so the
@@ -5407,6 +6201,13 @@ class Ledger:
         one Sync, one implicit transaction, one round trip (the block would be four: BEGIN, two pipelines, ROLLBACK).
         Inside a transaction it never takes the savepoint pipeline, whose end is two statements in one message, which
         the guard can't send in a pipeline: the block below runs, the guard's prelude with each statement."""
+        return self._with_settings(statement, params, _ann_settings, _ann_params(ef, relaxed), prepared=True)
+
+    def _with_settings(self, statement: str, params: dict, settings_sql: Callable[..., str], settings: dict,
+                       prepared: bool) -> list:
+        """`statement`'s rows under the transaction-local settings `settings_sql(generic)` sends with `settings`,
+        ending with it, by `_ann_rows`' ways (its docstring). `prepared`: the statement may run prepared under a
+        generic plan (RECEIPTDB_SEARCH_GENERIC_PLAN); otherwise it is sent as `conn.execute` would."""
         conn = self.conn
         status = conn.info.transaction_status
         fewer = _fewer_messages()
@@ -5415,32 +6216,42 @@ class Ledger:
         if armed and status == psycopg.pq.TransactionStatus.IDLE:
             # One prelude for both statements (the guard would send it before each), on plain cursors, in one span.
             # Prepared under one generic plan where the pooler keeps prepares (RECEIPTDB_POOLER_PREPARED, M6-34 (b));
-            # if it loses one, prepares go off for the process and the search runs again unprepared, once.
+            # if it loses one, prepares go off for the process and the search runs again unprepared, once. Plain
+            # cursors, not the replan cursor: in a pipeline the error comes at its end, outside any cursor, so a stale
+            # plan (GK-1) is caught here, and the search runs again once, its statements dropped.
             for attempt in (0, 1):
-                generic = _generic_plan() and conn.prepare_threshold is not None
+                generic = prepared and _generic_plan() and conn.prepare_threshold is not None
                 try:
                     with tracing.span("db.query", "client", **{"db.system": "postgresql", "db.operation": "SELECT"}), \
                             conn.pipeline():
                         pooling._send_prelude(conn, armed_with)
-                        psycopg.Cursor(conn).execute(ANN_SETTINGS_GENERIC if generic else ANN_SETTINGS, (str(ef),),
+                        psycopg.Cursor(conn).execute(settings_sql(generic), settings,
                                                      prepare=False)  # a cursor each: the rows are the statement's
                         cur = psycopg.Cursor(conn).execute(statement, params, prepare=True if generic else False)
                     return cur.fetchall()
                 except psycopg.Error as exc:
-                    if attempt or not generic or not pooling.prepare_failed(conn, exc):
-                        raise
+                    if not attempt and generic and pooling.prepare_failed(conn, exc):
+                        continue
+                    if pooling.stale_plan(conn, exc, retried=not attempt) and not attempt:
+                        continue
+                    raise
         if (status == psycopg.pq.TransactionStatus.IDLE and conn.autocommit
                 and (fewer or config.get("RECEIPTDB_ANN_PIPELINE")) and psycopg.Pipeline.is_supported()):
-            generic = _generic_plan() and conn.prepare_threshold is not None
-            with conn.pipeline():
-                conn.execute(ANN_SETTINGS_GENERIC if generic else ANN_SETTINGS, (str(ef),))
-                cur = conn.execute(statement, params, prepare=True if generic else None)
-            return cur.fetchall()
+            for attempt in (0, 1):  # a stale plan (GK-1) comes at the pipeline's end: run again once, dropped
+                generic = prepared and _generic_plan() and conn.prepare_threshold is not None
+                try:
+                    with conn.pipeline():
+                        conn.execute(settings_sql(generic), settings)
+                        cur = conn.execute(statement, params, prepare=True if generic else None)
+                    return cur.fetchall()
+                except psycopg.Error as exc:
+                    if not (pooling.stale_plan(conn, exc, retried=not attempt) and not attempt):
+                        raise
         if fewer and not armed and status == psycopg.pq.TransactionStatus.INTRANS and psycopg.Pipeline.is_supported():
             try:
                 with conn.pipeline():
                     conn.execute("SAVEPOINT receiptdb_ann", prepare=False)
-                    conn.execute(ANN_SETTINGS, (str(ef),))
+                    conn.execute(settings_sql(False), settings)
                     cur = conn.execute(statement, params)
                 rows = cur.fetchall()
             except BaseException:
@@ -5450,8 +6261,22 @@ class Ledger:
                 raise
             conn.execute(_ANN_SAVEPOINT_END, prepare=False)
             return rows
+        if (not prepared and not armed and status == psycopg.pq.TransactionStatus.IDLE and conn.autocommit
+                and conn.info.pipeline_status == psycopg.pq.PipelineStatus.OFF):
+            # An unprepared statement (the filter-first search, GH-17) on an idle autocommit connection with the switches
+            # off, outside a caller's pipeline (where every statement is sent extended, one command each, so the block
+            # below runs): the settings and the statement in one simple-query message, bound on the client. Postgres runs a
+            # message's statements as one implicit transaction, planning each after the one before has run, so the
+            # transaction-local settings reach the statement's plan and end with it, error or not: one round trip, not
+            # the block's four (BEGIN, two statements, ROLLBACK: the vector search 6 against its budget of 3 on the
+            # levers-off leg, 2026-12-04). No pipeline, so it suits a pooler that mishandles them, as the switches off do.
+            cur = psycopg.ClientCursor(conn, row_factory=conn.row_factory)
+            with tracing.span("db.query", "client", **{"db.system": "postgresql", "db.operation": "SELECT"}):
+                cur.execute(f"{settings_sql(False)}; {statement}", {**params, **settings})
+            cur.nextset()  # the settings' row, then the statement's rows
+            return cur.fetchall()
         with conn.transaction(force_rollback=True):
-            conn.execute(ANN_SETTINGS, (str(ef),))
+            conn.execute(settings_sql(False), settings)
             return conn.execute(statement, params).fetchall()
 
     def _exact_search_ran(self, model: str, seconds: float) -> None:
@@ -5463,37 +6288,84 @@ class Ledger:
             if now - _SLOW_LOGGED.get(schema, -_SLOW_LOG_EVERY) >= _SLOW_LOG_EVERY:
                 _SLOW_LOGGED[schema] = now
                 log.warning("exact vector search took %.0f ms in schema %s: %s has no search index, so search grows "
-                            "with the corpus. Build it with `receipt index build`, POST /v1/ann-index, or "
-                            "RECEIPTDB_AUTO_INDEX=on (docs/ops/scaling.md)", seconds * 1000, schema, model)
+                            "with the corpus. Build it with `receipt index build` or POST /v1/ann-index; the server "
+                            "builds it by itself past 5,000 vectors unless RECEIPTDB_AUTO_INDEX is off "
+                            "(docs/ops/scaling.md)", seconds * 1000, schema, model)
         if self.on_index_needed is not None:
             self.on_index_needed(model)
 
-    def _few_readable(self, policy: Policy, model: str, meta: dict | None = None) -> bool:
-        """Whether this search matches only a few embeddings of `model` (fewer than SELECTIVE_ROWS pass the
-        caller's access check and the policy's label, kind, egress and `meta` filters), so a filter-first
-        exact search beats an HNSW scan that would come back short and then fall back (issue hunt H-002).
-        Validity windows aren't part of the estimate (it only errs towards the index path). Without a `kinds`
-        or `meta` filter the count reads the embeddings alone, not their edges and passages (M5-32): it drops
-        the passage's status, so it can only overcount (an active embedding under a passage whose cascade is in
-        flight), again towards the index path. Cached per schema, caller and filter, a "selective" verdict
-        _SELECTIVE_TTL and a "not selective" one _SELECTIVE_TTL_UNSELECTIVE; it decides speed, and with an index which
-        order equal distances come back in (the index's, or the exact forms': `_vector_hits`), never who reads what."""
+    def _few_readable(self, policy: Policy, model: str, meta: dict | None = None, vectors: int = 0,
+                      k: int | None = None, short: bool = False, record: bool | None = None,
+                      exact: bool = False) -> bool:
+        """Whether this search matches only a few embeddings of `model` (fewer than `_selective_threshold(vectors)`
+        pass the caller's access check and the policy's label, validity, kind, egress and `meta` filters: the
+        RECEIPTDB_SEARCH_SELECTIVE_SHARE of the model's `vectors`, between SELECTIVE_ROWS and
+        RECEIPTDB_SEARCH_SELECTIVE_MAX), so a filter-first exact search beats an HNSW scan that would come back short
+        and then fall back (issue hunt H-002), or, at 10M vectors, come back full with a quarter of the wrong rows,
+        which no fallback sees (GH-17). The count stops at the threshold. Without a `kinds` or `meta` filter it
+        reads the embeddings alone, not their edges and passages (M5-32): it drops the passage's status, so it can
+        only overcount (an active embedding under a passage whose cascade is in flight), towards the index path.
+        Cached per schema, caller and filter, a "selective" verdict _SELECTIVE_TTL and a "not selective" one
+        _SELECTIVE_TTL_UNSELECTIVE; it decides speed, and with an index which order equal distances come back in
+        (the index's, or the exact forms': `_vector_hits`), never who reads what.
+
+        `short=True`: this caller's index scan for `k` rows just came back short (a stale "not selective" verdict
+        after a revocation, or the passages' status). If a count up to RECEIPTDB_SEARCH_SELECTIVE_MAX finds fewer,
+        their searches for k's bucket (`_ann_limit`) go filter-first for _SELECTIVE_TTL, not through another scan
+        to its bound first; past the ceiling they never do. `record` stores that verdict without counting (False:
+        the filter-first search found more rows than its budget), and drops a mark for k's bucket; after False, no
+        short scan marks the caller until _SELECTIVE_TTL_UNSELECTIVE has passed. A short scan then marks them for
+        the exact search without a budget instead, for k's bucket and the rest of that verdict's life: `exact=True`
+        answers whether that mark stands (no count), and `_vector_hits` then skips the index scan, which would only
+        come back short again (at 10M, 500,000 matching rows: 456 ms for 3 rows before the 1.43 s exact search)."""
         filtered = bool(meta or policy.kinds or policy.destination or policy.commercial_use or not policy.allow_pii
                         or not policy.allow_ai_generated or not policy.allow_unknown_provenance or TRUST_LEVELS[policy.min_trust] > 0)
         if policy.bypass_acl and not filtered:
             return False
+        threshold = _selective_threshold(vectors)
         key = (self.schema(), model, tuple(sorted(policy.principals or ())), policy.bypass_acl, policy.min_trust,
                policy.commercial_use, policy.allow_pii, policy.allow_ai_generated, policy.allow_unknown_provenance, policy.kinds, policy.destination,
-               json.dumps(meta, sort_keys=True) if meta else None)
+               json.dumps(meta, sort_keys=True) if meta else None, policy.include_expired,
+               # to the minute: a verdict decides speed, not who reads what, and a key per timestamp would count each
+               policy.as_of.replace(second=0, microsecond=0) if isinstance(policy.as_of, datetime) else policy.as_of,
+               threshold)
+        now = time.monotonic()
+        bucket = _ann_limit(k) if k is not None and k >= 0 else None
+        if record is not None:
+            _SELECTIVE_CACHE.pop(("short", key, bucket), None)
+            _SELECTIVE_CACHE[key] = (record, now)
+            if not record:  # over the budget: no mark sends this caller back to it until the verdict expires
+                _SELECTIVE_CACHE[("over", key)] = (False, now)
+            return record
+        over = _SELECTIVE_CACHE.get(("over", key))
+        over_live = over is not None and now - over[1] < _SELECTIVE_TTL_UNSELECTIVE
+        if exact:
+            mark = _SELECTIVE_CACHE.get(("exact", key, bucket)) if bucket is not None else None
+            return bool(over_live and mark is not None and mark[1] == over[1])  # a later verdict ends it
+        if short and over_live:
+            if bucket is not None:
+                _SELECTIVE_CACHE[("exact", key, bucket)] = (True, over[1])
+            return True
+        if short:
+            ceiling = max(threshold, _selective_max())
+            query, params = _selectivity_count(policy, model, meta, ceiling)
+            if bucket is not None and self.conn.execute(query, params).fetchone()["n"] < ceiling:
+                if len(_SELECTIVE_CACHE) > 10_000:
+                    _SELECTIVE_CACHE.clear()
+                _SELECTIVE_CACHE[("short", key, bucket)] = (True, now)
+            return True
+        marked = _SELECTIVE_CACHE.get(("short", key, bucket)) if bucket is not None else None
+        if marked is not None and now - marked[1] < _SELECTIVE_TTL:
+            return True
         hit = _SELECTIVE_CACHE.get(key)
-        if hit and time.monotonic() - hit[1] < (_SELECTIVE_TTL if hit[0] else _SELECTIVE_TTL_UNSELECTIVE):
+        if hit and now - hit[1] < (_SELECTIVE_TTL if hit[0] else _SELECTIVE_TTL_UNSELECTIVE):
             return hit[0]
-        query, params = _selectivity_count(policy, model, meta)
+        query, params = _selectivity_count(policy, model, meta, threshold)
         n = self.conn.execute(query, params).fetchone()["n"]
         if len(_SELECTIVE_CACHE) > 10_000:
             _SELECTIVE_CACHE.clear()
-        _SELECTIVE_CACHE[key] = (n < SELECTIVE_ROWS, time.monotonic())
-        return n < SELECTIVE_ROWS
+        _SELECTIVE_CACHE[key] = (n < threshold, time.monotonic())
+        return n < threshold
 
     # ------------------------------------------------------------- access (M2-16)
 
@@ -5565,7 +6437,7 @@ class Ledger:
     def _record(self, rid: str) -> dict:
         """A record by its exact ID, whoever the caller is: the ledger's own bookkeeping (reading back what a
         request just wrote, a record a route has already checked), never a read on the caller's behalf."""
-        row = self.conn.execute("SELECT * FROM records WHERE id = %s", (rid,)).fetchone()
+        row = self.conn.execute(sql.SQL("SELECT {} FROM records WHERE id = %s").format(RECORDS_SQL), (rid,)).fetchone()
         if row is None:
             raise NotFoundError(f"no record matching {rid!r}")
         return self._open_row(row)
@@ -5590,11 +6462,11 @@ class Ledger:
         can't read is reported as not found, so its existence isn't revealed."""
         policy = self._constrain(policy)
         if exact:
-            rows = self.conn.execute("SELECT * FROM records WHERE id = %s", (rid,)).fetchall()
+            rows = self.conn.execute(sql.SQL("SELECT {} FROM records WHERE id = %s").format(RECORDS_SQL), (rid,)).fetchall()
         else:  # a prefix: literal (no wildcards), and only among records the caller may read
             params = {"p": rid.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"}
             acl = _acl_where(policy, "records", params) if policy is not None else []
-            rows = self.conn.execute(f"SELECT * FROM records WHERE id LIKE %(p)s{''.join(' AND ' + w for w in acl)} LIMIT 2",
+            rows = self.conn.execute(f"SELECT {RECORDS} FROM records WHERE id LIKE %(p)s{''.join(' AND ' + w for w in acl)} LIMIT 2",
                                      params).fetchall()
         if not rows or (policy is not None and not can_read(rows[0], policy)):
             raise NotFoundError(f"no record matching {rid!r}")
@@ -5761,7 +6633,16 @@ class Ledger:
             if sp is not None:
                 sp.set_attribute("receiptdb.records", run.count)
         impact.seconds = time.perf_counter() - started
+        if impact.committed and impact.count:
+            self._status_changed()
         return impact
+
+    def _status_changed(self) -> None:
+        """Records left what search may serve (a cascade, a hold): tell the server (`on_status_changed`, GH-12). Called
+        where the change is made, maybe inside the caller's transaction: the run comes a few seconds later, and a
+        change still uncommitted then holds its watermark back until it commits (`retire_for_search`)."""
+        if self.on_status_changed is not None:
+            self.on_status_changed()
 
     # --------------------------------------------------------- re-derivation
 
@@ -6840,9 +7721,9 @@ class Ledger:
             keyset = (sql.SQL(" AND (a.created_at, a.id) {} (%(after_t)s, %(after_id)s)").format(sql.SQL(cmp))
                       if cursor else sql.SQL(""))
             answers = self.conn.execute(
-                sql.SQL("""SELECT * FROM records a WHERE {}{}
+                sql.SQL("""SELECT {} FROM records a WHERE {}{}
                     ORDER BY a.created_at{}, a.id{} LIMIT %(page)s""").format(
-                    sql.SQL(" AND ").join(map(sql.SQL, where)), keyset, sql.SQL(direction), sql.SQL(direction)),
+                    select_sql("records", "a"), sql.SQL(" AND ").join(map(sql.SQL, where)), keyset, sql.SQL(direction), sql.SQL(direction)),
                 {**params, "after_t": cursor and cursor[0], "after_id": cursor and cursor[1], "page": page},
             ).fetchall()
             if not answers:
@@ -7392,7 +8273,7 @@ class Ledger:
             page = "AND (created_at, id) > (SELECT created_at, id FROM records WHERE id = %(after)s)"
             params["after"] = after
         rows = self.conn.execute(
-            f"""SELECT * FROM records WHERE subjects @> ARRAY[%(s)s]::text[] AND subjects <> '{{}}' AND status <> 'erased'
+            f"""SELECT {RECORDS} FROM records WHERE subjects @> ARRAY[%(s)s]::text[] AND subjects <> '{{}}' AND status <> 'erased'
                 {page} ORDER BY created_at, id LIMIT %(limit)s""", params).fetchall()
         lg = lambda r: ((r.get("meta") or {}).get("langgraph") or {}) if isinstance(r.get("meta"), dict) else {}  # noqa: E731
         uris = {u for r in rows for u in (r["uri"], *r["origins"], lg(r).get("uri")) if u and not Hasher.is_hashed(u)}
@@ -7505,7 +8386,7 @@ class Ledger:
         `records`, how many records of its kind exist (0 is worth a look: a kind nothing has been written as)."""
         where = ["TRUE"] + (["q.retired_at IS NULL"] if not include_retired else []) + (["q.id = ANY(%(ids)s)"] if ids else [])
         rows = self.conn.execute(
-            f"""SELECT q.*, CASE WHEN q.retired_at IS NOT NULL THEN 0 ELSE (
+            f"""SELECT {columns("retention_requirements", "q")}, CASE WHEN q.retired_at IS NOT NULL THEN 0 ELSE (
                        SELECT count(*) FROM records r WHERE r.status = 'held' AND r.kind = q.kind
                        AND r.created_at + make_interval(days => q.keep_days) > now()) END AS held,
                        (SELECT count(*) FROM records r WHERE r.kind = q.kind) AS records
@@ -7835,7 +8716,7 @@ class Ledger:
         where = ["TRUE"] + (["h.released_at IS NULL"] if not include_released else []) + \
                 (["h.matter = %(matter)s"] if matter is not None else []) + (["h.id = ANY(%(ids)s)"] if ids else [])
         rows = self.conn.execute(
-            f"""SELECT h.*, CASE WHEN h.released_at IS NOT NULL THEN 0 ELSE (
+            f"""SELECT {columns("holds", "h")}, CASE WHEN h.released_at IS NOT NULL THEN 0 ELSE (
                        SELECT count(*) FROM records r WHERE r.status <> 'erased'
                        AND (h.uri = ANY(r.origins) OR h.subject = ANY(r.subjects))) END AS records
                 FROM holds h WHERE {' AND '.join(where)} ORDER BY h.placed_at DESC, h.id""",
@@ -8130,6 +9011,7 @@ class Ledger:
                    FROM jsonb_to_recordset(%s::jsonb) AS t(id text, until timestamptz, authority text)
                    WHERE r.id = t.id AND r.status <> 'held'""",
                 (reason, json.dumps([{"id": r["id"], **_latest(reqs, r)} for r in retained])))
+        self._status_changed()  # held records leave search: what it reads follows (GH-12)
         # Nothing is rebuilt from a held record: a rederivation queued for it (an input retracted earlier) is over.
         self.conn.execute("""UPDATE rederive_queue SET state = 'skipped', error = 'held', updated_at = now()
                              WHERE record_id = ANY(%s) AND state = 'pending'""", (ids,))
@@ -8651,10 +9533,10 @@ class Ledger:
             keyset = sql.SQL("""AND (r.meta->'approval'->>'approved_at', r.id) <
                         (SELECT a.meta->'approval'->>'approved_at', a.id FROM records a WHERE a.id = %(after)s)""")
         rows = self.conn.execute(
-            sql.SQL("""SELECT r.* FROM records r WHERE r.kind = 'answer' AND r.meta ? 'approval'
+            sql.SQL("""SELECT {} FROM records r WHERE r.kind = 'answer' AND r.meta ? 'approval'
                 AND {} ({}) {}
                 ORDER BY r.meta->'approval'->>'approved_at' DESC, r.id DESC LIMIT %(limit)s""").format(
-                sql.SQL("NOT" if lapsed else ""), sql.SQL(self._APPROVAL_VALID), keyset),
+                select_sql("records", "r"), sql.SQL("NOT" if lapsed else ""), sql.SQL(self._APPROVAL_VALID), keyset),
             {"limit": limit, "after": after}).fetchall()
         out = []
         for r in rows:
@@ -8782,7 +9664,8 @@ class Ledger:
         """Write the event log and status history older than `before` to `out` (JSON Lines, a path) and delete them
         from the ledger in batches (ADR-0008, roadmap M2-13). `before` must be at least EVENT_RETENTION_FLOOR_DAYS
         old: the EU AI Act keeps logs six months. What goes is a prefix of the change feed (every event up to the
-        first one written at or after `before`), so the feed carries on without a gap; a consumer whose cursor
+        first one written at or after `before`), so the feed carries on without a gap, its positions above the
+        archived ones (migration 0037), every event archived or not; a consumer whose cursor
         was archived resumes from the oldest remaining event (it may see a few again, never miss one). Answers'
         own content goes by `apply_retention`, as before.
 
@@ -8821,9 +9704,11 @@ class Ledger:
         import json as _json
         with open(out, "w") as f:  # everything first; nothing is deleted until the file is written
             for i in range(0, len(ids), batch):
-                for r in self.conn.execute("SELECT * FROM events WHERE id = ANY(%s) ORDER BY id", (ids[i:i + batch],)):
+                for r in self.conn.execute(sql.SQL("SELECT {} FROM events WHERE id = ANY(%s) ORDER BY id").format(
+                        select_sql("events")), (ids[i:i + batch],)):
                     f.write(_json.dumps({"table": "events", **r}, default=str) + "\n")
-            for r in self.conn.execute("SELECT * FROM status_history WHERE at < %(cutoff)s ORDER BY seq", params):
+            for r in self.conn.execute(sql.SQL("SELECT {} FROM status_history WHERE at < %(cutoff)s ORDER BY seq").format(
+                    select_sql("status_history")), params):
                 f.write(_json.dumps({"table": "status_history", **r}, default=str) + "\n")
         if on_written is not None:  # not in a transaction: it hashes the file first, then records the cut in one statement
             on_written(self, out_counts)
@@ -8849,8 +9734,15 @@ class Ledger:
                 self.conn.execute("DELETE FROM events WHERE id = ANY(%s)", (ids[i:i + batch],))
         while True:
             with self.conn.transaction():
-                n = self.conn.execute("""DELETE FROM status_history WHERE seq IN (SELECT seq FROM status_history
-                                         WHERE at < %s ORDER BY seq LIMIT %s)""", (cutoff, batch)).rowcount
+                # The highest seq taken is recorded, so `retire_for_search` knows what history it can no longer read.
+                n = self.conn.execute(
+                    """WITH d AS (DELETE FROM status_history WHERE seq IN (SELECT seq FROM status_history
+                                  WHERE at < %s ORDER BY seq LIMIT %s) RETURNING seq),
+                            s AS (INSERT INTO settings (key, value)
+                                  SELECT 'status_history_archived_seq', max(seq)::text FROM d HAVING count(*) > 0
+                                  ON CONFLICT (key) DO UPDATE
+                                  SET value = greatest(settings.value::bigint, EXCLUDED.value::bigint)::text)
+                       SELECT count(*) AS n FROM d""", (cutoff, batch)).fetchone()["n"]
             if not n:
                 break
 
@@ -8894,10 +9786,12 @@ class Ledger:
     def _stamp_feed(self) -> None:
         """Give each committed, unstamped event the next feed position, in event-ID order (ADR-0017): the schema's
         `receiptdb_stamp_feed()` (migration 0012) takes a per-schema lock, then numbers under a fresh snapshot, so
-        two readers never hand out the same position. One round trip; a cheap check when there's nothing to do."""
+        two readers never hand out the same position. Positions continue from the highest ever handed out, the
+        archived ones included (`settings.feed_top`, migration 0037): an archive that takes every event doesn't
+        restart them. One round trip; a cheap check when there's nothing to do."""
         self.conn.execute("SELECT receiptdb_stamp_feed()")
 
-    def operational_stats(self, dsr: bool = True) -> dict:
+    def operational_stats(self, dsr: bool = True, bounded: bool = False) -> dict:
         """What waits in this ledger (metrics and /v1/status, roadmap M1-10): the re-derivation queue's
         pending items and the age of the oldest, and the change-feed events not yet delivered by webhooks (None when
         no webhook has ever been set here) with the age of the oldest, the endpoint's dead letters and how long its
@@ -8908,50 +9802,58 @@ class Ledger:
         and the sealed vectors the last rebuild kept out of search (`vectors_unopened`, M5-53).
         `dsr=False` leaves `dsr` None: the metrics' sampler computes it once a minute and keeps the last between
         (`create_app`'s `dsr_cache`, FR-1). One transaction (a savepoint in a scoped one) with `jit` off: a sample costs
-        its plan, never a compile the cost estimate switched on (FR-2)."""
+        its plan, never a compile the cost estimate switched on (FR-2). `bounded` (/v1/status) takes each figure under
+        `short_lock_wait`: one whose table is locked past STATUS_LOCK_WAIT (a TRUNCATE, a migration) is None."""
         with self.conn.transaction():
             self.conn.execute("SET LOCAL jit = off")
-            return self._operational_stats(dsr)
+            return self._operational_stats(dsr, self.bounded if bounded else (lambda fn, fallback=None: fn()))
 
-    def _operational_stats(self, dsr: bool) -> dict:
-        q = self.conn.execute("""SELECT count(*) AS n, extract(epoch FROM now() - min(enqueued_at)) AS oldest
-                                 FROM rederive_queue WHERE state = 'pending'""").fetchone()
-        out = {"rederive_pending": q["n"], "rederive_oldest_seconds": float(q["oldest"]) if q["oldest"] is not None else 0.0}
-        out["vectors_unopened"] = self.vectors_unopened()  # kept out of search by the last rebuild (M5-09 F6, M5-53)
-        cursor = self.conn.execute(
-            sql.SQL("SELECT value, {} AS mapped FROM settings WHERE key = 'webhook_cursor'").format(
-                sql.SQL(FEED_AFTER_KNOWN))).fetchone()
-        if cursor is None:
-            out.update(webhook_pending=None, webhook_lag_seconds=None)
-        else:
+    def _operational_stats(self, dsr: bool, guard: Callable) -> dict:
+        def rederive() -> dict:
+            q = self.conn.execute("""SELECT count(*) AS n, extract(epoch FROM now() - min(enqueued_at)) AS oldest
+                                     FROM rederive_queue WHERE state = 'pending'""").fetchone()
+            return {"rederive_pending": q["n"],
+                    "rederive_oldest_seconds": float(q["oldest"]) if q["oldest"] is not None else 0.0}
+        out = guard(rederive, {"rederive_pending": None, "rederive_oldest_seconds": None})
+        out["vectors_unopened"] = guard(self.vectors_unopened)  # kept out of search by the last rebuild (M5-09 F6, M5-53)
+
+        def webhooks() -> dict:
+            cursor = self.conn.execute(
+                sql.SQL("SELECT value, {} AS mapped FROM settings WHERE key = 'webhook_cursor'").format(
+                    sql.SQL(FEED_AFTER_KNOWN))).fetchone()
+            w = dict(webhook_pending=None, webhook_lag_seconds=None, webhook_dead_letters=None, webhook_retry_seconds=None)
+            if cursor is None:
+                return w
             delivered = self._feed_position(int(cursor["value"]), cursor["mapped"])
             n, oldest = self._behind_feed(delivered)
-            out.update(webhook_pending=n, webhook_lag_seconds=oldest)
-        # The endpoint's dead letters and how long its current failure streak has lasted (ADR-0028), from its rows.
-        out.update(webhook_dead_letters=None, webhook_retry_seconds=None)
-        if cursor is not None and self.conn.execute("SELECT to_regclass('webhook_dead_letters') AS t").fetchone()["t"]:
-            d = self.conn.execute(
-                """SELECT (SELECT count(*) FROM webhook_dead_letters WHERE cursor_key = 'webhook_cursor'
-                             AND dead_at IS NOT NULL) AS dead,
-                          extract(epoch FROM clock_timestamp())::float8
-                            - ((SELECT value FROM settings WHERE key = 'webhook_cursor:state')::jsonb->>'streak_since')::float8
-                            AS streak""").fetchone()
-            out.update(webhook_dead_letters=d["dead"], webhook_retry_seconds=max(0.0, d["streak"] or 0.0))
-        out["siem"] = self._sink_stats("siem")
-        out["answer_spans"] = self._sink_stats("spans")  # M3-07's sinks, in the default schema
-        out["openlineage"] = self._sink_stats("lineage").get("openlineage")  # M3-08's, in the default schema; None without
+            w.update(webhook_pending=n, webhook_lag_seconds=oldest)
+            # The endpoint's dead letters and how long its current failure streak has lasted (ADR-0028), from its rows.
+            if self.conn.execute("SELECT to_regclass('webhook_dead_letters') AS t").fetchone()["t"]:
+                d = self.conn.execute(
+                    """SELECT (SELECT count(*) FROM webhook_dead_letters WHERE cursor_key = 'webhook_cursor'
+                                 AND dead_at IS NOT NULL) AS dead,
+                              extract(epoch FROM clock_timestamp())::float8
+                                - ((SELECT value FROM settings WHERE key = 'webhook_cursor:state')::jsonb->>'streak_since')::float8
+                                AS streak""").fetchone()
+                w.update(webhook_dead_letters=d["dead"], webhook_retry_seconds=max(0.0, d["streak"] or 0.0))
+            return w
+        out.update(guard(webhooks, dict(webhook_pending=None, webhook_lag_seconds=None, webhook_dead_letters=None,
+                                         webhook_retry_seconds=None)))
+        out["siem"] = guard(lambda: self._sink_stats("siem"))
+        out["answer_spans"] = guard(lambda: self._sink_stats("spans"))  # M3-07's sinks, in the default schema
+        out["openlineage"] = guard(lambda: self._sink_stats("lineage").get("openlineage"))  # M3-08's; None without
         # Events the Enterprise chain hasn't appended yet and the age of the oldest (ADR-0009); None without the chain, or
         # with one from before 0.6.
         out.update(chain_pending=None, chain_lag_seconds=None)
-        backlog = self.chain_backlog()
+        backlog = guard(self.chain_backlog)
         if backlog is not None:
             out.update(chain_pending=backlog["events"], chain_lag_seconds=backlog["oldest_seconds"])
-        out["connectors"] = self._connector_stats()
-        out["authz"] = self._authz_stats()
-        out["pii"] = self._pii_stats()
-        out["imports"] = self._import_stats()
-        out["scanner_held_oldest_seconds"] = self._scanner_held_oldest()
-        out["dsr"] = self._dsr_stats() if dsr else None
+        out["connectors"] = guard(self._connector_stats)
+        out["authz"] = guard(self._authz_stats)
+        out["pii"] = guard(self._pii_stats)
+        out["imports"] = guard(self._import_stats)
+        out["scanner_held_oldest_seconds"] = guard(self._scanner_held_oldest)
+        out["dsr"] = guard(self._dsr_stats) if dsr else None
         return out
 
     def record_import_run(self, prefix: str, run: dict) -> None:
@@ -9216,12 +10118,12 @@ class Ledger:
         # plain NOT EXISTS) it read the whole history and every stale answer, then sorted them, once the history
         # had current statistics (2026-12-01, `tests/hunt/probe_soak_ops.py`: 11,890 rows and 627 answers for 50).
         rows = self.conn.execute(
-            """SELECT r.* FROM status_history h JOIN records r ON r.id = h.record_id
+            sql.SQL("""SELECT {} FROM status_history h JOIN records r ON r.id = h.record_id
                WHERE h.kind = 'answer' AND h.new_status IN ('superseded', 'retracted') AND r.status = h.new_status
                AND NOT EXISTS (SELECT 1 FROM status_history l WHERE l.record_id = h.record_id AND l.at > h.at OFFSET 0)
                AND (%(since)s::timestamptz IS NULL OR h.at >= %(since)s::timestamptz)
                AND (%(resolved)s OR NOT EXISTS (SELECT 1 FROM supersessions s WHERE s.old_id = r.id))
-               ORDER BY h.at DESC LIMIT %(limit)s""",
+               ORDER BY h.at DESC LIMIT %(limit)s""").format(select_sql("records", "r")),
             {"since": since, "limit": limit, "resolved": include_resolved}).fetchall()
         # Two changes to one answer in one transaction share an `at` (retracted, restored, retracted again):
         # neither is later than the other, so both rows pass. Keep the first.
@@ -9395,7 +10297,8 @@ class Ledger:
         # one; built before the switch, so search stays fast the moment it flips (issue hunt FB2-2).
         old_indexed = old is not None and self.ann_index_state(old)["state"] != "missing"
         if old_indexed or self.ann_index_state(embedder.model)["needed"]:
-            self.create_ann_index(embedder.model)
+            with self._build_turn(f"the cutover's {embedder.model} index build"):  # one build at a time (GH-14)
+                self.create_ann_index(embedder.model)
         with self.conn.transaction():
             self.conn.execute("LOCK TABLE vectors IN SHARE MODE")  # every embedding write inserts here
             missing = self.pending_reembed(embedder)
@@ -9580,7 +10483,7 @@ class Ledger:
             where.append("(created_at, id) < (SELECT created_at, id FROM records WHERE id = %(after)s)")
             params["after"] = after
         return [self._open_read(r, policy) for r in self.conn.execute(
-            f"""SELECT * FROM records {'WHERE ' + ' AND '.join(where) if where else ''}
+            f"""SELECT {RECORDS} FROM records {'WHERE ' + ' AND '.join(where) if where else ''}
                 ORDER BY created_at DESC, id DESC LIMIT %(limit)s""", params).fetchall()]
 
     def list_readable(self, kind: str, policy: "Policy | None" = None, meta: dict | None = None, limit: int | None = 500,
@@ -9627,7 +10530,7 @@ class Ledger:
         sort = " ORDER BY r.created_at DESC, r.id DESC" if order else ""
         cap = " LIMIT %(limit)s" if limit is not None else ""
         return [self._open_read(r, policy) for r in self.conn.execute(  # never a marker as content (M5-56)
-            f"SELECT r.* FROM records r WHERE {clause}{sort}{cap}", params).fetchall()]
+            f"SELECT {columns('records', 'r')} FROM records r WHERE {clause}{sort}{cap}", params).fetchall()]
 
     def descendants(self, rid: str, limit: int = 500, policy: "Policy | None" = None, exact: bool = False,
                     after: str | None = None) -> list[dict]:
@@ -9654,12 +10557,87 @@ class Ledger:
             position = next((i for i, r in enumerate(order) if r["id"] == after), None)
             order = order[position + 1:] if position is not None else []
         page = [r["id"] for r in order[:limit]]
-        rows = {r["id"]: r for r in self.conn.execute("SELECT * FROM records WHERE id = ANY(%s)", (page,)).fetchall()}
+        rows = {r["id"]: r for r in self.conn.execute(sql.SQL("SELECT {} FROM records WHERE id = ANY(%s)").format(RECORDS_SQL), (page,)).fetchall()}
         return [{**self._open_read(rows[i], policy), "depth": depth[i]} for i in page]
 
     def stats(self) -> dict[str, Counter]:
+        """Records by status and kind, exactly (a scan of `records`)."""
         rows = self.conn.execute("SELECT kind, status, count(*) AS n FROM records GROUP BY kind, status").fetchall()
         out: dict[str, Counter] = defaultdict(Counter)
         for r in rows:
             out[r["status"]][r["kind"]] = r["n"]
+        return out
+
+    def status_counts(self, model: str | None) -> dict:
+        """/v1/status's exact counts (GH-16): `records` by status and kind, `index` (`index_counts` of `model`, None
+        without one) and `counted_at`, the database's time when the count began."""
+        at = self.conn.execute("SELECT now() AS t").fetchone()["t"]
+        return {"records": {st: dict(kinds) for st, kinds in self.stats().items()},
+                "index": self.index_counts(model) if model is not None else None, "counted_at": at.isoformat()}
+
+    @contextmanager
+    def short_lock_wait(self) -> Iterator[None]:
+        """The block's statements wait at most STATUS_LOCK_WAIT for a lock (a lower `lock_timeout` stays), in a
+        transaction of its own (a savepoint in the caller's), and the caller's `lock_timeout` is back after it. A lock
+        not granted in time raises `psycopg.errors.LockNotAvailable` with the block rolled back, the caller's
+        transaction usable: /v1/status and /ready answer without a figure rather than queue behind a TRUNCATE."""
+        with self.conn.transaction():
+            prev = self.conn.execute(
+                "SELECT current_setting('lock_timeout') AS p, set_config('lock_timeout', CASE WHEN "
+                "current_setting('lock_timeout')::interval = '0' OR current_setting('lock_timeout')::interval > %s::interval "
+                "THEN %s ELSE current_setting('lock_timeout') END, true)", (STATUS_LOCK_WAIT, STATUS_LOCK_WAIT)
+            ).fetchone()["p"]
+            yield
+            self.conn.execute("SELECT set_config('lock_timeout', %s, true)", (prev,))
+
+    def bounded(self, fn: Callable[[], object], fallback: object = None) -> object:
+        """`fn()` under `short_lock_wait`, or `fallback` when a lock it needs isn't granted in time. Inside
+        `lock_bounded`'s first pass it is `fn()` alone, a lock not granted raising to it: the pass that answers when
+        nothing is locked costs no savepoint per read."""
+        mode = getattr(self, "_lock_pass", None)
+        if mode == "fast":
+            return fn()
+        try:
+            with self.conn.transaction() if mode == "careful" else self.short_lock_wait():
+                return fn()
+        except psycopg.errors.LockNotAvailable:
+            return fallback
+
+    def lock_bounded(self, body: Callable[[], object]) -> object:
+        """`body()` (/v1/status's, /ready's reads), never waiting past STATUS_LOCK_WAIT for a lock: one pass under one
+        `short_lock_wait`, its `bounded` reads plain; when a lock isn't granted, a second in which each is a savepoint
+        of its own and a locked one its fallback. The second pass reads everything again, so `body` must be safe to
+        repeat (reads, and idempotent bookkeeping such as queueing a background count)."""
+        for mode in ("fast", "careful"):
+            self._lock_pass = mode
+            try:
+                with self.short_lock_wait():
+                    return body()
+            except psycopg.errors.LockNotAvailable:
+                if mode == "careful":
+                    raise  # a read outside `bounded`: a lock it has no fallback for
+            finally:
+                self._lock_pass = None
+
+    def count_bytes(self) -> int | None:
+        """The larger of `records`'s and `vectors`'s main forks, in bytes: what /v1/status's exact counts read. None
+        when either is locked past STATUS_LOCK_WAIT (a TRUNCATE under way): its size is unknown."""
+        return self.bounded(lambda: self.conn.execute(
+            "SELECT greatest(pg_relation_size(to_regclass('records')), pg_relation_size(to_regclass('vectors'))) AS b"
+        ).fetchone()["b"] or 0)
+
+    def row_estimates(self) -> dict[str, int | None]:
+        """`records`'s and `vectors`'s rows as the planner estimates them: catalog reads only, what /v1/status gives
+        before its first counts are in (GH-16); `_row_estimate` reads each. A table locked past STATUS_LOCK_WAIT (its
+        size takes a lock: a TRUNCATE under way) is None, unknown."""
+        out: dict[str, int | None] = {}
+        for table in ("records", "vectors"):
+            r = self.bounded(lambda: self.conn.execute(
+                """SELECT c.reltuples, pg_stat_get_live_tuples(c.oid) AS live, pg_relation_size(c.oid) AS bytes,
+                          current_setting('block_size')::int AS block
+                   FROM pg_class c WHERE c.oid = to_regclass(quote_ident(current_schema()) || '.' || quote_ident(%s))""", (table,)).fetchone(), _LOCKED)
+            if r is _LOCKED:
+                out[table] = None
+            elif r is not None:
+                out[table] = _row_estimate(r["reltuples"], r["live"], r["bytes"], r["block"])
         return out

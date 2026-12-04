@@ -4,7 +4,7 @@ RECEIPTDB_HUNT=1. A probe that passes holds; one that fails is a finding (named 
 need Postgres were written from the code and not run during the hunt (the shared database was busy); the others ran.
 
 A new incarnation is simulated as `tests/test_feed_fork.py` does: the unlogged marker emptied (`TRUNCATE incarnation`)
-and, since the fix (internal/roadmap/ga-3-6-feed-fork-design.md), the feed's unlogged `feed_floor` reset with it, as a
+and, since the fix (GA-3 to GA-6's design), the feed's unlogged `feed_floor` reset with it, as a
 crash, promotion or physical restore resets every unlogged relation (`tests.helpers.new_incarnation`)."""
 
 import threading

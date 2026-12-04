@@ -48,6 +48,11 @@ except ImportError:  # prometheus_client is the server's extra
 log = logging.getLogger("receiptdb.scanners")
 
 HTTP_TIMEOUT = 10.0
+
+
+class ScannerUnavailable(RuntimeError):
+    """A scanner RECEIPTDB_SCAN names can't load in this process: its extra, or its model, isn't installed. The command
+    line says it in one line (receiptdb.cli.guarded), the install it needs included."""
 REASON_MAX = 500          # a verdict's reason is kept on the record and in the log: bounded
 OUTCOMES = ("flagged", "passed", "error", "skipped", "raised")
 ON_ERROR = ("quarantine", "allow")
@@ -422,7 +427,7 @@ class PromptGuard:
             import torch
             from transformers import AutoModelForSequenceClassification, AutoTokenizer
         except ImportError as e:
-            raise RuntimeError("Prompt Guard needs transformers and torch: pip install 'receiptdb[promptguard]'") from e
+            raise ScannerUnavailable("Prompt Guard needs transformers and torch: pip install 'receiptdb[promptguard]'") from e
         tokenizer = AutoTokenizer.from_pretrained(self.model_name)
         model = AutoModelForSequenceClassification.from_pretrained(self.model_name).eval()
         malicious = next((i for i, n in model.config.id2label.items() if "malicious" in str(n).lower()

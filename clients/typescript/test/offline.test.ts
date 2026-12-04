@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 
 import { ReceiptClient, ReceiptConnectionError, ReceiptError, ReceiptTimeoutError } from "../src/index.js";
+import type { AnnIndexState } from "../src/index.js";
 
 interface Call { method: string; url: string; headers: Record<string, string>; body: unknown }
 
@@ -104,6 +105,17 @@ test("readiness: not ready is an answer, other failures are errors", async () =>
                        (e: unknown) => e instanceof ReceiptError && e.status === 404);
   await assert.rejects(stub(() => new Response("Service Unavailable", { status: 503 })).rdb.ready(),
                        (e: unknown) => e instanceof ReceiptError && e.code === "HTTP503");
+});
+
+test("a locked index reads as unknown: needed and index_bytes null, typed", async () => {
+  const ann: AnnIndexState = { model: "m", state: "unknown", needed: null, threshold: 10000, index_bytes: null };
+  const ready = await stub(() => json({ ok: true, schema_version: 16, ann_index: ann })).rdb.ready();
+  assert.deepEqual(ready.ann_index, ann);
+  const status = await stub(() => json({ records: {}, active_embedding_model: "m", ann_index: ann, counts: "pending",
+                                         records_estimate: null })).rdb.status();
+  assert.equal(status.annIndex.state, "unknown");
+  assert.equal(status.annIndex.needed, null);
+  assert.equal(status.annIndex.index_bytes, null);
 });
 
 test("Enterprise: tenant webhooks, principal names and usage", async () => {

@@ -1,12 +1,12 @@
 PY := .venv/bin/python
-# CI's Python; the venv should match it (internal/development-notes.md, Test rules)
+# CI's Python; the venv should match it
 PYTHON ?= python3.12
 
 .PHONY: test-fresh test-timing install install-live install-examples up up-postgres needs-venv down demo demo-enterprise demo-enterprise-live demo-ui demo-engineering demo-engineering-live demo-memory example-langchain example-llamaindex example-every-copy demo-assistant demo-web bench bench-real test test-transaction-pooler test-crash test-fault-histories test-ha test-ts coverage serve docker clean lock
 
 # The installs come from uv.lock (M5-04): `uv sync --frozen` keeps .venv and the editable install, and --inexact keeps a
 # developer's other packages. `make lock` after changing pyproject.toml's dependencies; LOCK_ARGS="--upgrade-package
-# NAME" for one package (internal/development-notes.md).
+# NAME" for one package.
 UV ?= uv
 NEEDS_UV = @command -v $(UV) >/dev/null || { echo "needs uv: brew install uv, or pipx install uv (https://docs.astral.sh/uv/)"; exit 1; }
 SYNC = $(UV) sync --frozen --inexact --python $(PYTHON)

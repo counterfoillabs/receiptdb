@@ -102,7 +102,9 @@ def test_index_json_is_a_line_per_schema(led, capsys):
     built = json.loads(run(capsys, "index", "build", "--json"))
     assert built["schema"] == isolation.scoped(SCHEMA) and built["state"] == "ready"
     assert json.loads(run(capsys, "index", "build", "--json"))["message"].endswith("index is ready")
-    assert json.loads(run(capsys, "index", "prune", "--json"))["dead"] == 0
+    pruned = json.loads(run(capsys, "index", "prune", "--json"))  # still one line: the search retirement is in it (GH-12)
+    assert pruned["dead"] == 0 and {k: pruned["search_retirement"][k] for k in ("retired", "vectors_retired", "busy")} \
+        == {"retired": 0, "vectors_retired": 0, "busy": False}
 
 
 def test_errors_read_alike_and_exit_with_the_documented_codes(led, capsys):
@@ -175,6 +177,106 @@ def test_the_entry_point_prints_the_error_and_exits_1():
     assert r.stderr.startswith("receipt: error: can't use the database") and "Traceback" not in r.stderr
     r = subprocess.run([sys.executable, "-m", "receiptdb.cli", "retention", "--bogus"], capture_output=True, text=True, timeout=60)
     assert r.returncode == cli.EXIT_USAGE and "usage:" in r.stderr
+
+
+@pytest.mark.parametrize("argv, blocked, says", [
+    (["serve"], ("uvicorn",), "`receipt serve` needs the server extra: pip install 'receiptdb[server]' (no module 'uvicorn')"),
+    (["serve"], ("fastapi", "receiptdb.server"),
+     "`receipt serve` needs the server extra: pip install 'receiptdb[server]' (no module 'fastapi')"),
+    (["mcp"], ("mcp", "receiptdb.mcp_server"), "`receipt mcp` needs the mcp extra: pip install 'receiptdb[mcp]' (no module 'mcp')"),
+])
+def test_a_command_without_its_extra_is_one_line_not_a_traceback(monkeypatch, argv, blocked, says):
+    """A stranger's `receipt serve` on the core package ended in uvicorn's ModuleNotFoundError: now one line naming the
+    install, exit 1. The first name is the extra's package, made unimportable as an uninstalled one is (unloaded with
+    its submodules, and a finder that refuses it, so the import fails on the package's own name); the rest are
+    unloaded so they import again."""
+    import importlib.abc
+
+    package = blocked[0]
+
+    class Uninstalled(importlib.abc.MetaPathFinder):
+        def find_spec(self, name, path, target=None):
+            if name.partition(".")[0] == package:
+                raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+
+    for name in [m for m in sys.modules if m == package or m.startswith(package + ".")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "meta_path", [Uninstalled(), *sys.meta_path])
+    for name in blocked[1:]:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setitem(sys.modules, "receiptdb_ee.control", None)  # no tenant check: this needs no database
+    with pytest.raises(SystemExit) as e:
+        cli.main(argv)
+    assert str(e.value) == f"receipt: error: {says}"
+
+
+def test_a_missing_module_no_extra_brings_is_still_a_bug():
+    """Only the extra's own packages read as "install the extra": anything else missing stays a traceback."""
+    with pytest.raises(ModuleNotFoundError):
+        cli._missing_extra("serve", "server", ModuleNotFoundError("No module named 'nope'", name="nope"))
+
+
+@pytest.mark.parametrize("name", ["pydantic_core._pydantic_core", "mcp.server.mcpserver", "uvicorn.loops.uvloop"])
+def test_an_extras_package_missing_a_submodule_is_a_broken_install_not_a_missing_extra(name):
+    """The package is there but a module of it isn't: installed broken, or at a version this release doesn't take.
+    Saying "install the extra" would send the reader to do what they already did."""
+    package = name.partition(".")[0]
+    with pytest.raises(SystemExit) as e:
+        cli._missing_extra("serve", "server", ModuleNotFoundError(f"No module named '{name}'", name=name))
+    assert str(e.value) == (f"`receipt serve`: {package} is installed but has no module {name!r}, so it is broken or a "
+                            "version this release doesn't take: pip install --force-reinstall 'receiptdb[server]'")
+
+
+PROMPT_GUARD = "Prompt Guard needs transformers and torch: pip install 'receiptdb[promptguard]'"
+
+
+def test_a_scanner_without_its_extra_is_one_line(led, monkeypatch, tmp_path):
+    """RECEIPTDB_SCAN=prompt-guard (or pii) without its extra: the scanner's install line, not a RuntimeError's traceback."""
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setenv("RECEIPTDB_SCAN", "prompt-guard")
+    (tmp_path / "a.md").write_text("hello")
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--schema", isolation.scoped(SCHEMA), "ingest", str(tmp_path / "a.md"), "--embed-model", "hash"])
+    assert str(e.value) == f"receipt: error: {PROMPT_GUARD}"
+
+
+def test_serve_with_a_scanner_without_its_extra_is_one_line(led, monkeypatch):
+    """The server builds the same scanners at its start (create_app): the same one line, not create_app's traceback."""
+    pytest.importorskip("fastapi")
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setenv("RECEIPTDB_SCAN", "prompt-guard")
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--schema", isolation.scoped(SCHEMA), "serve"])
+    assert str(e.value) == f"receipt: error: {PROMPT_GUARD}"
+
+
+def test_a_missing_spacy_model_is_one_line(monkeypatch):
+    """Presidio installed, its spaCy model not: spaCy's OSError becomes the download line, which the command line
+    prints as one line."""
+    import types
+
+    from receiptdb import pii
+
+    class Provider:
+        def __init__(self, **kw):
+            pass
+
+        def create_engine(self):
+            raise OSError("[E050] Can't find model 'en_core_web_lg'")
+
+    fake = types.ModuleType("presidio_analyzer")
+    fake.AnalyzerEngine = fake.Pattern = fake.PatternRecognizer = object
+    engine = types.ModuleType("presidio_analyzer.nlp_engine")
+    engine.NlpEngineProvider = Provider
+    monkeypatch.setitem(sys.modules, "presidio_analyzer", fake)
+    monkeypatch.setitem(sys.modules, "presidio_analyzer.nlp_engine", engine)
+    monkeypatch.setenv("RECEIPTDB_SCAN", "pii")
+    monkeypatch.delenv("RECEIPTDB_PII_URL", raising=False)
+    monkeypatch.delenv("RECEIPTDB_PII_ENGINE", raising=False)
+    with pytest.raises(SystemExit) as e:
+        cli.guarded(pii.from_env)
+    assert str(e.value) == ("receipt: error: the spaCy model en_core_web_lg isn't installed: "
+                            "python -m spacy download en_core_web_lg")
 
 
 @pytest.mark.parametrize("error, says", [

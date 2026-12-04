@@ -1,6 +1,6 @@
-"""The RC1 gate's hunt (2026-11-30, Fable), the upgrade path: migrations 0021 to 0036 as an upgrade from 0.6.0 (schema
+"""The RC1 gate's hunt (2026-11-30, Fable), the upgrade path: migrations 0021 to 0037 as an upgrade from 0.6.0 (schema
 version 20), their renumbering on the merge train, and what the HA status reads. RECEIPTDB_HUNT=1; none needs a
-database. A probe that passes holds; one that fails is a finding (`internal/findings.md`, section GA)."""
+database. A probe that passes holds; one that fails is a finding (the findings register, section GA)."""
 
 import re
 from importlib import resources
@@ -20,13 +20,13 @@ def test_the_migrations_from_0_6_are_numbered_without_a_gap_and_the_upgrade_note
     `docs/ops/upgrading.md` names the latest as the recorded schema version."""
     versions = [v for v, _, _ in migrate.migrations()]
     assert versions == list(range(2, migrate.latest_version() + 1)), versions
-    assert migrate.latest_version() == 36
+    assert migrate.latest_version() == 42
     notes = (ROOT / "docs" / "ops" / "upgrading.md").read_text()
     assert f"`schema_version` ({migrate.latest_version()} in 1.0)" in notes  # FZ-2: named for the release
 
 
 def test_no_migration_after_0_6_names_a_table_through_another_schema():
-    """Holds: migrations run with `search_path = <schema>, public`; none of 0021 to 0036 qualifies a name with
+    """Holds: migrations run with `search_path = <schema>, public`; none of 0021 to 0037 qualifies a name with
     `public.` or reads a relation the upgrade's own schema can lack at that point (read with the files: 0031's
     `to_regclass('key_destructions')` is the one conditional, and 0011 always made the table first)."""
     for version in range(21, migrate.latest_version() + 1):

@@ -213,6 +213,30 @@ def test_an_armed_statement_whose_prepare_is_lost_is_sent_again(prepared):
         conn.close()
 
 
+def test_an_armed_statement_whose_plan_went_stale_is_sent_again(prepared, caplog):
+    """GK-1 on the guard's path: a statement prepared on an armed connection reads `*` from a table a migration then
+    extends (0A000, "cached plan must not change result type"): the connection's prepared statements are dropped and
+    the statement answers at the new shape, sent again once, in the request's schema; prepares stay on."""
+    conn = _armable()
+    tenant = isolation.scoped(TENANT)
+    with psycopg.connect(DIRECT_DSN, autocommit=True) as other:
+        other.execute(f'CREATE TABLE "{tenant}".gk1_probe (a int)')
+        other.execute(f'INSERT INTO "{tenant}".gk1_probe VALUES (1)')
+        try:
+            with pooling.scoped(conn, tenant, True, isolation.scoped(DEFAULT), pooling.SERVER_DEFAULTS, implicit=True):
+                for _ in range(3):
+                    assert conn.execute("SELECT * FROM gk1_probe", prepare=True).fetchall() == [{"a": 1}]
+                other.execute(f'ALTER TABLE "{tenant}".gk1_probe ADD COLUMN b text')
+                with caplog.at_level(logging.WARNING, logger="receiptdb.pooling"):
+                    assert conn.execute("SELECT * FROM gk1_probe", prepare=True).fetchall() == [{"a": 1, "b": None}]
+                assert conn.execute("SELECT current_schema() AS s").fetchone()["s"] == tenant
+            assert not pooling.prepares_off() and conn.prepare_threshold is not None
+            assert [r.getMessage() for r in caplog.records if "result type changed" in r.getMessage()]
+        finally:
+            conn.close()
+            other.execute(f'DROP TABLE "{tenant}".gk1_probe')
+
+
 def test_a_duplicate_name_on_the_backend_is_caught_as_well(prepared):
     """42P05: the name psycopg prepares next already exists on the backend (another client's, through a pooler that
     doesn't rename them): the statement answers, unprepared; prepares go off."""

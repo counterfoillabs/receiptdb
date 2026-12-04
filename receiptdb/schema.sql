@@ -144,7 +144,7 @@ CREATE TABLE IF NOT EXISTS vectors (
 ALTER TABLE records ADD COLUMN IF NOT EXISTS fts tsvector GENERATED ALWAYS AS (
     CASE WHEN kind IN ('source', 'part', 'embedding') THEN NULL
          ELSE to_tsvector('english', left(payload, 200000)) END) STORED;
--- (Keyword search: records_fts_present_idx, migration 0006.)
+-- (Keyword search: records_fts_live_idx and records_fts_retired_idx, migrations 0038 and 0039.)
 
 -- What replaced a superseded version: a source by its new version, or a document part (paragraph,
 -- page) by the new version's parts. Derived records' replacements are resolved through the graph

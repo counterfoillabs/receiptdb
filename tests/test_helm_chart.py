@@ -179,7 +179,7 @@ def test_the_alerts_are_opt_in():
             "ConnectorFeedMissed", "AuthzWatchOverdue", "AuthzDirtyStuck", "AuthzWatchMissing", "RecheckFailing",
             "RecheckUnconfigured", "RecheckOverloaded", "OneTrustPollOverdue", "ChainLagging", "WebhookLagging",
             "ErasureNotApplied", "AnswerSpansLagging", "TenantNotReady", "PiiCandidatesWaiting"))
-    assert len(by_name) == 27  # these seventeen, M5-22's five, M5-58's and FZ-4/5/8's four; the import and re-derivation alerts when set
+    assert len(by_name) == 28  # these seventeen, M5-22's five, M5-58's and FZ-4/5/8's four, GH-4's stale sample; the import and re-derivation alerts when set
     assert "ReceiptDBKeyDestructionPending" not in by_name  # no key destruction waits (M5-09 F2 B)
     behind = by_name["ReceiptDBKeyStoreBehind"]  # M5-58: writes refused until the key store is restored
     assert behind["expr"] == "max by (namespace, schema) (receiptdb_key_store_behind) > 0" and behind["for"] == "1m"
@@ -284,6 +284,9 @@ def test_m5_22s_alerts():
                                   "warning", "quarantine"),
         "ReceiptDBDsrDue": ("max by (namespace, tenant) (receiptdb_dsr_requests_due_oldest_seconds) > 86400", "15m",
                             "warning", "dsr-deferred"),
+        "ReceiptDBMetricsSampleStale": (
+            "max by (namespace) (receiptdb_metrics_sample_overdue_seconds) > 240", "1m", "warning",
+            "database-failover"),
         "ReceiptDBDsrUnreported": ("max by (namespace, tenant) (receiptdb_dsr_requests_unreported_oldest_seconds) > 600",
                                    "15m", "warning", "dsr-deferred"),
     }
@@ -317,7 +320,7 @@ def test_community_descriptions_are_the_meaning():
     rules = render("prometheusRule.enabled=true", "prometheusRule.importSuccessAgeSeconds=1",
                    "prometheusRule.rederiveOldestSeconds=1")["PrometheusRule", "t-receiptdb"]["spec"]["groups"][0]["rules"]
     linked = [r for r in rules if "runbook_url" in r["annotations"]]
-    assert len(linked) == 17
+    assert len(linked) == 18
     for r in linked:
         d = r["annotations"]["description"]
         assert len(d) <= 240 and "`" not in d and "receipt-ee" not in d, r["alert"]

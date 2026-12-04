@@ -33,6 +33,10 @@ refuses a newer database.
 - The ledger's staging temp tables carry the schema version in their names (`_stage_labels_17`): a pooled backend
   keeps temp tables across clients, so in a rolling upgrade the other release's would otherwise be met under the
   same name, a column fewer or more. A column added to a table needs no change to them.
+- A column added to a table listed in `receiptdb/columns.py` (`records`, `events`, `status_history`, ...) is added
+  to its list there in the same change: those statements name their columns, never `*`, because a prepared `SELECT *`
+  fails on the release before's warm connections once the table gains a column (finding GK-1).
+  `tests/test_rolling_upgrade.py` compares each list with the schema. Enterprise's are `receiptdb_ee/columns.py`.
 - Never edit or renumber a migration after a release; add a new one. (From 1.0.0. Before it, nothing is owed to
   0.x installs, and an edit that makes a migration right is noted in the CHANGELOG as a fingerprint change:
   0007's `quote_ident`.) Add a test for it in

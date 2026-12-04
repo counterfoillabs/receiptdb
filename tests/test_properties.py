@@ -215,7 +215,7 @@ def programs(draw):
     """A random derivation graph (sources, then records derived from earlier ones) and operations.
 
     Operations name a source by its index (its URI is doc://<index>) and a record by its index among
-    the sources and derived records built first (the shape `internal/audit/repro/testgap_*.py` reuse).
+    the sources and derived records built first (the shape the audit's test-gap reproductions reuse).
     """
     n_src = draw(st.integers(1, 4))
     sources = [draw(own_labels(source=True)) for _ in range(n_src)]

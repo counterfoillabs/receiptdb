@@ -15,7 +15,7 @@
 #   helm     https://get.helm.sh/helm-<v>-<os>-<arch>.tar.gz.sha256sum
 #   the node image's digest: kind's release notes for <v> (https://github.com/kubernetes-sigs/kind/releases/tag/<v>)
 # Each version is the latest release at least two weeks old at the pin; kubectl is the node's minor.
-# Dependabot doesn't track these: a bump is by hand, the hashes from the same files (internal/releasing.md, step 5).
+# Dependabot doesn't track these: a bump is by hand, the hashes from the same files (the release checklist, step 5).
 set -euo pipefail
 
 KIND_VERSION=v0.33.0

@@ -7,7 +7,8 @@ Releases are `vX.Y.Z` tags, on PyPI and as images; 1.0.0 is the first supported 
 ([releases.md](../releases.md)). Read the release's section of [CHANGELOG.md](../../CHANGELOG.md) first: from
 1.0.0 a minor release adds and deprecates but doesn't break a stable thing ([versioning](../versioning.md)), and a
 release that asks something of an operator has its own section under [release notes for operators](#release-notes-for-operators)
-at the end of this page. No supported release has one yet: 1.0.0 is the first.
+at the end of this page. No supported release has one yet (1.0.0 is the first); the sections there now are for coming
+to 1.0.0 from a release candidate or a preview.
 
 The procedure, for every release:
 
@@ -94,7 +95,7 @@ If you use ReceiptDB Enterprise, upgrade it to the same version.
 - **Tenants (Enterprise) are upgraded by `receipt migrate` and at the server's start, whatever the licence includes**,
   and a tenant's schema is also upgraded when something opens it with `init_schema()`
   (`Ledger.connect(schema=<the tenant's schema>).init_schema()`; `receipt index build --all-tenants` doesn't upgrade one).
-- **The schema version is recorded.** `GET /v1/status` shows it as `schema_version` (36 in 1.0), and `receipt migrate`
+- **The schema version is recorded.** `GET /v1/status` shows it as `schema_version` (42 in 1.0), and `receipt migrate`
   reports the version it reached.
 - **Downgrading isn't supported.** An older ReceiptDB refuses to start against a newer schema
   (`SchemaTooNewError`). To go back, restore the backup you took before upgrading.
@@ -107,6 +108,11 @@ An older release refuses to start against a newer schema, but the replicas alrea
 migrates the database go on serving until they are replaced. Until the last of them stops, both releases' code runs
 against the new schema. A release's section says what the older code does in that window and what to do once it
 closes. Keep the window short: start the new replicas, then stop the old ones.
+
+From 1.0.0-rc.2 on, the older release's replicas keep serving when a migration adds a column to a table they read:
+their statements name the columns they read rather than `*`, and a statement the connection had prepared, whose
+result a migration changed, is prepared again and sent once more, logged once per connection. 1.0.0-rc.1 doesn't do
+this, so an upgrade from it closes the window instead ([coming from 1.0.0-rc.1](#coming-from-100-rc1)).
 
 ### Skipping releases
 
@@ -182,7 +188,68 @@ restored database upgraded again.
 ## Release notes for operators
 
 A release that asks something of an operator, or whose migrations hold a large ledger's tables for longer than the
-general procedure implies, has a section here, newest first. No supported release has one yet.
+general procedure implies, has a section here, newest first. No supported release has one yet (1.0.0 is the first);
+the first below is for an install of the release candidate 1.0.0-rc.1.
+
+### Coming from 1.0.0-rc.1
+
+A release candidate isn't a supported release; this says what moving from 1.0.0-rc.1 does to a large ledger, and what
+to do before it.
+
+**Close the rolling-upgrade window.** 1.0.0-rc.1's replicas don't keep serving across a migration that adds a
+column, and 0038 adds one. Once one has, a 1.0.0-rc.1 replica fails most reads and writes on the tables it
+changed until the replica stops: some routes answer 500, others reset the connection without an answer, and its log
+gets a `cached plan must not change result type` line per failure; its keyword searches also match neither of the new
+full-text indexes 0039 builds, and once 0040 drops the old one they read all of `records`. Stop every 1.0.0-rc.1 replica, then run `receipt migrate`
+with the new release and start it ([skipping releases](#skipping-releases) says how, with the Helm chart too). Where
+that outage is not an option, replace the 1.0.0-rc.1 replicas straight after `receipt migrate`, before traffic reaches
+them for long; a restarted one doesn't come back (it refuses the newer schema). From 1.0.0-rc.2 on, the window is open
+again.
+
+**The migrations' locks.** Migrations 0037 to 0042 run, each a transaction of its own that takes one lock on one table
+first, so none upgrades a lock it holds:
+
+- **0037** (the change feed's positions never restart after an archive of every event) adds two triggers on `events`:
+  a SHARE ROW EXCLUSIVE lock for an instant; no rewrite, no scan.
+- **0038** adds a column with a constant default to `records`: no rewrite, an ACCESS EXCLUSIVE lock for the moment of
+  the catalog change.
+- **0039** builds the live full-text index anew from every passage, and the retired one (empty), under a SHARE lock on
+  `records`: inserts, updates and deletes of `records` (ingest, retractions and every other status change) wait for
+  the builds, minutes on a ledger of ten million passages; reads, searches included, go on.
+- **0040** drops the old full-text index under an ACCESS EXCLUSIVE lock on `records`: it waits for the transactions
+  using `records` to end (at most 2 s each try, as every step), and the reads and writes behind it wait the moment
+  the drop takes.
+- **0041** builds an index of the live vectors under a SHARE lock on `vectors`: writes of vectors wait, reads don't
+  (seconds per million vectors).
+- **0042** builds an index of the records that can hold a hash under a SHARE lock on `records`, about 0.65 s per
+  million records: reads go on, writes wait. In return, the first start after `RECEIPTDB_SUBJECT_SECRET` is set, or
+  after a rotation, finds the stored hashes to convert on that index instead of reading every record.
+
+0038 to 0041 (finding GH-12) split the full-text index into a live one and a retired one, so that search stops reading
+retracted passages, and index the vectors not retired. On a large ledger, run `receipt migrate` when writes can wait
+the length of 0039's builds.
+
+**After the upgrade, in the background.** The server takes retracted passages out of what search reads after the next
+status change, reading the status history from its start the first time. Each passage it takes out, with its vector,
+writes about 4 KB of WAL: a ledger whose history holds ten million retracted passages writes some 40 GB over its first
+runs. They come paced: at most `RECEIPTDB_SEARCH_RETIRE_MAX_ROWS` (100,000, about 400 MB of WAL) a run, the rest in
+the runs after it a few minutes apart, with a pause of `RECEIPTDB_SEARCH_RETIRE_PAUSE` (0.05 s) after each batch of
+5,000; size your WAL archiving and replicas' lag for it, or lower the bound; `receipt index prune` does it all at once,
+run after run of that bound, paced the same way, and `--full` also finds what an archive of old history took the
+record of ([scaling](scaling.md#the-search-index)).
+
+**The search index build's memory.** A search-index build now asks for the memory its graph really needs (pgvector's
+own allocation), so the same corpus asks more than under 1.0.0-rc.1: about 15 to 21% more at 384 dimensions and about
+half again at 64, never more than the larger of `RECEIPTDB_INDEX_BUILD_MEMORY_MB` (2,048 MB by default) and the
+database server's own `maintenance_work_mem`. A parallel build takes all of that as shared memory at its start, so a
+`/dev/shm` of 1 GB now sends a build to one core from about 552,000 vectors (384 dimensions) where it was about
+670,000. With the server building indexes by itself (`RECEIPTDB_AUTO_INDEX`, on by default from this release; one
+build at a time in the database), a ledger that has many vectors and no index starts such a build in the background
+soon after the upgraded server starts. Before upgrading, make sure the database host (and its container's memory limit
+and `/dev/shm`) can give one build that much; or set `RECEIPTDB_INDEX_BUILD_MEMORY_MB` to what it can spare (a build
+larger than that finishes on disk, slower, and the log says so), or set `RECEIPTDB_AUTO_INDEX=off` and run `receipt
+index build` when you choose. `receipt index build --dry-run` prints what a build of each ledger would need and get
+([scaling](scaling.md#the-search-index)).
 
 ### Coming from a preview (0.5, 0.6)
 

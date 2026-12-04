@@ -40,8 +40,10 @@ log = logging.getLogger("receiptdb.incarnation")
 GONE = (errors.UndefinedTable, errors.InvalidSchemaName)
 # A batch of forks read again one ledger at a time: a ledger gone, or before migration 0033 (no function, and no
 # `feed_floor`: GONE's UndefinedTable), or one statement of the batch stopped by a lock, a cancel (a statement timeout)
-# or a deadlock, so the other ledgers of the batch aren't given up with it (GA-4). Anything else (a pool timeout, the database away) reaches the watch, which logs
-# it (Fable S1's rule, applied to the fork).
+# or a deadlock, so the other ledgers of the batch aren't given up with it (GA-4). A batch also stops with XX000
+# ("cache lookup failed") where a ledger is dropped after the statement is planned (`_fork_skipped`): read alone, that
+# ledger answers InvalidSchemaName. Anything else (a pool timeout, the database away) reaches the watch, which logs it
+# (Fable S1's rule, applied to the fork); so does a ledger read alone that fails with neither (a warning).
 FORK_SKIPPED = (*GONE, errors.UndefinedFunction, errors.LockNotAvailable, errors.QueryCanceled,
                 errors.DeadlockDetected)
 # What 0036's fork answers `skipped` with where the ledger is only locked or going away (`state`, the SQLSTATE): logged
@@ -133,6 +135,15 @@ def _survey(conn, schemas: list[str], incarnation: str) -> list[tuple[str, float
     return [(r["schema"], float(r["size"] or 0)) for r in rows if r["kept"] and r["seen"] != incarnation]
 
 
+def _fork_skipped(e: Exception) -> bool:
+    """FORK_SKIPPED, or a ledger dropped between the batch's plan and its call: a statement resolves each
+    `receiptdb_feed_fork` when it is planned and takes no lock on a function, so a DROP SCHEMA that commits while the
+    statement runs (its earlier forks, or a lock wait) leaves a call to a function that is gone, which PostgreSQL
+    answers with an internal error (XX000, "cache lookup failed for function"), not UndefinedFunction. Read alone,
+    that ledger is gone (InvalidSchemaName) and the batch's others are forked (met in CI: seed 157432254)."""
+    return isinstance(e, FORK_SKIPPED) or (isinstance(e, errors.InternalError_) and "cache lookup failed" in str(e))
+
+
 def fork_feeds(connect: Callable, schemas: list[str], batch: int = FORK_BATCH) -> int:
     """Fork the change feed (migration 0033) of every ledger among `schemas` not yet forked for the database's
     incarnation or for this PostgreSQL start (0036), `batch` per statement on `connect()` (as `survey`), each statement committed with
@@ -154,17 +165,21 @@ def fork_feeds(connect: Callable, schemas: list[str], batch: int = FORK_BATCH) -
         try:
             with connect() as conn:
                 forked += _fork(conn, part)
-        except FORK_SKIPPED:  # one ledger behind or gone: the rest one at a time
+        except Exception as e:  # noqa: BLE001 - one ledger behind or gone (`_fork_skipped`): the rest one at a time
+            if not _fork_skipped(e):  # a pool timeout, the database away: this batch waits, the next is tried
+                log.info("the change feeds of %d ledgers weren't forked by the watch (each one's first write or read "
+                         "will): %s", len(part), e)
+                continue
             for schema in part:
                 try:
                     with connect() as conn:
                         forked += _fork(conn, [schema])
-                except Exception as e:  # noqa: BLE001 - logged; its first write or feed read forks it
-                    log.info("the change feed of schema %s wasn't forked by the watch (its first write or read "
-                             "will): %s", schema, e)
-        except Exception as e:  # noqa: BLE001 - a pool timeout, the database away: this batch waits, the next is tried
-            log.info("the change feeds of %d ledgers weren't forked by the watch (each one's first write or read "
-                     "will): %s", len(part), e)
+                except Exception as alone:  # noqa: BLE001 - logged; its first write or feed read forks it
+                    # Alone, a dropped ledger answers InvalidSchemaName: XX000 here, or any error FORK_SKIPPED doesn't
+                    # name, is one nobody expects of a fork (a genuine internal error), and a warning.
+                    level = logging.INFO if isinstance(alone, FORK_SKIPPED) else logging.WARNING
+                    log.log(level, "the change feed of schema %s wasn't forked by the watch (its first write or read "
+                            "will): %s", schema, alone)
     return forked
 
 

@@ -8,8 +8,133 @@ the major that removes it. How releases are made and supported is [docs/releases
 
 ## [Unreleased]
 
+### Added
+- `receiptdb_statements_deallocations_total`: `pg_stat_statements`' deallocation passes since its last reset (each
+  drops about 5% of `pg_stat_statements.max`; the whole database server's count), read once a minute by the server's
+  database watch wherever the extension is installed in ReceiptDB's database; rising, `pg_stat_statements.max` is too
+  small. Each tenant's schema adds its own entries, and the sizing for tenants is in
+  [docs/ops/scaling.md](docs/ops/scaling.md#sizing).
+- **(Enterprise)** The server's start and `receipt config check` warn when `pg_stat_statements.max` is under a
+  provisional estimate of what the default schema and the tenants take, and a tenant's creation warns once, when it
+  crosses it; `receipt config check` prints the setting with the advised size.
+
+### Changed
+- **The server builds the search index by itself by default** (`RECEIPTDB_AUTO_INDEX` is now `on`; it was `off`):
+  once a ledger has 5,000 vectors and no index, at startup or after a search, it builds the index in the background,
+  concurrently with traffic, every tenant's ledger included. Every ReceiptDB build (the server's, `POST
+  /v1/ann-index`'s, `receipt index build`'s and so the Helm job's, `receipt index prune`'s rebuild and a model
+  cutover's) runs one at a time in the database, whatever the workers and replicas, each with the memory its graph
+  needs, up to the larger of `RECEIPTDB_INDEX_BUILD_MEMORY_MB` (2 GB by default) and the server's
+  `maintenance_work_mem`: a ledger waiting for the turn reads `queued` in `/v1/status`, and `receipt index build`
+  says it waits. A ledger whose automatic build failed is tried again a minute later at the earliest, doubling to
+  about an hour, with the failure and the next try in `/v1/status` (`ann_index.last_failure`). To keep choosing when
+  builds run (`receipt index build`, the Helm job), set `RECEIPTDB_AUTO_INDEX=off`; the server then only warns, as
+  before ([docs/ops/scaling.md](docs/ops/scaling.md#the-search-index)).
+- `GET /v1/status` costs the same at any size: past 16 MB of records or vectors, it serves the exact counts a
+  background count took (`counts: "cached"`, `counted_at`, `counts_age_s`), refreshed at most every
+  `RECEIPTDB_STATUS_COUNTS_INTERVAL` (300 s) while status is polled, by `RECEIPTDB_STATUS_COUNTS_WORKERS` (1) per
+  process with their own timeouts, a failure reported in `counts_error`;
+  until a ledger's first count is in, `counts` is `pending` with the planner's estimates. Smaller ledgers are still
+  counted by each call, `receipt status` always is, and `/ready` counts nothing (at 10M chunks a status call took
+  4 s; [docs/ops/monitoring.md](docs/ops/monitoring.md)).
+- **Search reads only live data: the server takes what is no longer active out of what search reads, in the
+  background.** Keyword and hybrid search read the full-text entries of every retracted, superseded, stale or held
+  passage and filtered them out, and an exact vector search read every vector, so what a search read grew with the
+  retraction history, not the live data. A few seconds after a status change, and at most once every
+  `RECEIPTDB_SEARCH_RETIRE_INTERVAL` (300 s; `0` turns it off) a ledger, the server moves such passages out of the
+  full-text index current search reads, into one only point-in-time search adds, and marks such vectors retired when
+  their model has no index, so an exact search skips them; nothing is rebuilt, and a vector index is still pruned by
+  `receipt index prune`, which now does both (`Ledger.retire_for_search()`, `--full` to check every passage). A run
+  reads the status changes since the last one, waits for any still uncommitted, and once a day
+  (`RECEIPTDB_SEARCH_RETIRE_FULL_INTERVAL`) checks every live passage; it uses one direct connection a process. Status
+  changes stay HOT updates and search results don't change. Migrations 0038 to 0041 (schema version 41): a column with
+  a constant default, the live full-text index built anew under a SHARE lock on `records` (writes to `records` wait,
+  reads don't), the old index dropped in a migration of its own, and an index of the live vectors
+  ([upgrading](docs/ops/upgrading.md#coming-from-100-rc1)). A migration step that PostgreSQL ends to break a deadlock
+  now gives way and tries again, as one that waits too long for a lock does.
+- **A search-index build asks for the memory its graph really needs**: pgvector's own allocation for the vectors
+  the index holds (retired ones left out), plus 5% and 64 MB, where the old estimate fell short of it at 384
+  dimensions, and never more than that need, even when the server's `maintenance_work_mem` is higher (a parallel
+  build reserves all it is given in `/dev/shm`); `RECEIPTDB_INDEX_BUILD_MEMORY_MB` or the server's setting, whichever
+  is larger, still bounds it. A build that won't fit in memory is said before it starts, pgvector's notice that it
+  left memory is captured, and the index's last build is recorded in `ann_index.build` (`/v1/status`, `/ready`,
+  `receipt index status` and the support bundle). A parallel build short of `/dev/shm` (SQLSTATE 53100 from
+  shared memory only, never a full disk or the lock table) is retried on one core as before, now with how much it
+  lacked and how to give it, and recorded (`serial_retry`); memory refused by a limit is not retried. `receipt index
+  build --dry-run` prints a build's plan without building, and `--probe` asks the server for that memory
+  ([docs/ops/scaling.md](docs/ops/scaling.md#the-search-index)).
+- **The same corpus's build asks for more memory than under 1.0.0-rc.1**: about 15 to 21% more at 384 dimensions and
+  about half again at 64, still bounded by the larger of `RECEIPTDB_INDEX_BUILD_MEMORY_MB` (2,048 MB by default) and
+  the server's `maintenance_work_mem`. A 1 GB `/dev/shm` now sends a parallel build to one core from about 552,000
+  vectors (384 dimensions) instead of 670,000. With `RECEIPTDB_AUTO_INDEX` on (now the default), a large ledger with
+  no index starts such a build soon after the upgraded server starts: size the host for it, lower `RECEIPTDB_INDEX_BUILD_MEMORY_MB`,
+  or set `RECEIPTDB_AUTO_INDEX=off` ([upgrade note](docs/ops/upgrading.md#coming-from-100-rc1)).
+- A refusal before the caller is known (a wrong or removed key, no key) is recorded as an `access_denied` event within
+  its client address's limit and its key ID's (when one is presented) as well as the schema's: each records a burst of
+  `RECEIPTDB_DENIALS_PER_MINUTE` and then at most one event a minute, each event carrying the exact count of that
+  address's denials it didn't record (`suppressed`). One stale client calling every second recorded up to 86,400
+  events a day a process, and changing the key ID on each request earns no new burst. The server's log says when a
+  schema's denials start being suppressed, then at most once a minute how many it counted, and the last count after a
+  quiet minute or at shutdown, where it warned once a second.
+- A `/metrics` scrape no longer queries the database: each process samples its operational metrics on a thread and
+  one direct connection of its own, every 10 s while it is scraped and not at all when it isn't, and a scrape serves
+  the last sample at once. `receiptdb_metrics_sample_age_seconds` says how old it is,
+  `receiptdb_metrics_sample_overdue_seconds` how far the sampler is behind, and
+  `receiptdb_metrics_sample_failures_total` counts the samples that failed; the Helm chart's
+  `ReceiptDBMetricsSampleStale` alerts on a sampler stuck for over 4 minutes
+  ([docs/ops/monitoring.md](docs/ops/monitoring.md)).
+- Vector search for a caller who can read little scales with the corpus: filter-first, exact, under 0.2% of the
+  model's vectors, at least 5,000 readable embeddings and at most 20,000 (`RECEIPTDB_SEARCH_SELECTIVE_SHARE`,
+  `RECEIPTDB_SEARCH_SELECTIVE_MAX`); through the index, a caller whose access or filters leave rows out is scanned
+  in relaxed order and their results re-ranked by exact distance (higher recall than strict order for restricted
+  callers, for a few milliseconds); an indexed search plans no Memoize node
+  (`RECEIPTDB_SEARCH_MEMOIZE`, off)
+  ([docs/ops/scaling.md](docs/ops/scaling.md#the-search-index)).
+
+### Performance
+- The first start after `RECEIPTDB_SUBJECT_SECRET` is set, or after a rotation, finds the stored hashes to convert on
+  indexes instead of reading every record twice: 27 s at 20.5 million records before, now the rows to convert and the
+  sources. Migration 0042 adds a small partial index over the records that can hold such a hash (tombstones and
+  dismissals), built in one pass over `records` while writes wait.
+- The search index ReceiptDB builds by itself below 500,000 vectors uses `ef_construction=128` (was pgvector's
+  default, 64): on clustered corpora a graph built at 64 lost recall as it grew (0.78 of the true top 10 at 200k
+  vectors, against 0.89 at 128); on real embeddings 128 recalls as 256 does (within a point at 500k) and 256 ingests about a third fewer rows a second, and
+  `--ef-construction 256` remains for clustered or difficult data; `m` and the search breadth are unchanged, an index already built keeps its graph until `receipt index build --rebuild`, and `--ef-construction`
+  still overrides it ([docs/ops/scaling.md](docs/ops/scaling.md#the-search-index)).
+
 ### Deprecated
 - Nothing is deprecated.
+
+### Fixed
+- **The change feed's positions carry on after an archive that takes every event.** `receipt archive-events` on a
+  ledger with no event younger than the 183-day floor removed every event, and the feed's internal positions started
+  again at 1. Cursors are event IDs, so a `GET /v1/events` poller or a webhook endpoint missed nothing; a consumer
+  still holding a cursor that a restore had lost (`feed_fork`) was served nothing until the feed passed the fork's
+  position again. Migration 0037 (schema version 37; 1.0.0-rc.1's is 36, and `receipt migrate` or the server's start
+  applies it: two statement triggers on `events` and three functions, no table rewritten or scanned) keeps the
+  highest position archived, and a ledger already archived this way serves such a cursor every remaining event.
+- A command whose optional extra isn't installed (`receipt serve`, `receipt mcp`, or `RECEIPTDB_SCAN=pii` or
+  `prompt-guard` without its extra or spaCy model) now ends in a one-line error naming what to install, instead of a
+  traceback.
+- A replica of the release before keeps serving through a rolling upgrade whose migration adds a column: the
+  statements that read whole rows name their columns, and a statement prepared before the column was added is
+  prepared again and sent once more, logged once per connection, where it answered 500 until the replica restarted.
+  An upgrade from 1.0.0-rc.1, which lacks this, stops its replicas first
+  ([docs/ops/upgrading.md](docs/ops/upgrading.md#coming-from-100-rc1)).
+- **Enterprise: an idle audit chain costs no reads.** The chainer's round in a ledger whose history predates the chain
+  re-read every such event each second until the ledger's next write; the chain now records the feed position it has
+  passed. A ledger whose feed positions restarted under an archive before migration 0037 had events the chain never
+  reached: the upgrade (Enterprise migration `audit_chain` 0007, applied by `receipt migrate` or the server's start)
+  chains them, and the round now reports such a ledger by name. A ledger schema renamed, or restored beside its
+  original under another name, is re-pinned at the next start or `receipt migrate`; until then its chain's round
+  refuses to run, naming both schemas.
+- **Enterprise: idle tenants no longer cost the chainer a round each second.** Each pass of the server's chainer asks
+  which ledgers have new events, 25 ledgers a statement, and appends only in those; every ledger still gets a round
+  at least every five minutes (`receiptdb_chain_sweep_chained_total` counts what such a round found). A ledger held by
+  another transaction's lock costs the others at most two seconds a pass. A ledger not yet upgraded to `audit_chain`
+  0007 (a rolling upgrade) gets a round every pass as before.
+- The incarnation watch no longer skips a batch of ledgers when one of them is dropped mid-batch: the batch is forked
+  again one ledger at a time, so the others' change feeds are forked on that pass, not at their next write or read.
 
 ## [1.0.0-rc.1] — 2026-12-04
 

@@ -16,9 +16,10 @@ import json
 import logging
 import threading
 import time
+from collections import deque
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from http import HTTPStatus
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -38,8 +39,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_core import PydanticUndefined as Undefined
 
+from . import ledger as ledger_module
 from . import responses as R
-from . import config, dbwatch, incarnation, logs, migrate, pooling, replication, tracing
+from . import config, dbwatch, incarnation, logs, migrate, pooling, replication, search_retirement, status_counts
+from . import tracing
 
 try:
     from . import metrics as _metrics
@@ -48,7 +51,9 @@ except ImportError:  # prometheus_client not installed: no /metrics
 from ._version import __version__
 from .answerdiff import MAX_ANSWER_CHARS  # an answer's longest text: 422 beyond (GB-11)
 from .denials import Limiter
+from .denials import sources as denial_sources
 from .labels import LabelError, fold_subject
+from .ledger import release_build_turn, try_build_turn  # the database's build turn (GH-14)
 from .ledger import (
     REQUEST_ID,
     Access,
@@ -88,6 +93,11 @@ class ReadOnlyDatabase(Exception):
 
 
 log = logging.getLogger("receiptdb.server")
+# Client-side ceilings (`pooling.socket_deadline`) for what nothing on the server bounds, PgBouncer up with its
+# PostgreSQL down: /ready's checks, past which it answers 503, and /v1/status's reads.
+READY_DEADLINE = 3.0
+STATUS_DEADLINE = 10.0
+DEADLINE_FLOOR = 1.0  # the least a held connection gets of a deadline the wait for it mostly spent
 
 # ------------------------------------------------------------------ schemas
 
@@ -99,6 +109,16 @@ MAX_BATCH = 1_000
 PREPARE_RETRY_SECONDS = 60.0  # a ledger's background preparation (M3-03) left unfinished is tried again after this
 REPLICATION_SAMPLE_SECONDS = 60.0  # whether a synchronous standby confirms commits, for its gauge (M5-10)
 DSR_SAMPLE_SECONDS = 60.0  # the DSR gauges are computed at most this often per ledger, the queues every 10 s (FR-1)
+# Automatic index builds (RECEIPTDB_AUTO_INDEX, on by default since GH-14): a search asks at most this often a schema,
+# and a schema whose build failed waits INDEX_RETRY_SECONDS, doubled at each failure in a row up to
+# INDEX_RETRY_MAX_SECONDS, before an automatic build is tried again. A success resets it; POST /v1/ann-index and
+# `receipt index build` don't wait for it
+INDEX_CHECK_SECONDS = 60.0
+INDEX_RETRY_SECONDS = 60.0
+INDEX_RETRY_MAX_SECONDS = 3840.0  # 1, 2, 4 ... 64 minutes: about an hour
+INDEX_TURN_RETRY_SECONDS = 5.0  # the database's build turn (ledger.try_build_turn) was taken: the queue asks after this
+_clock = time.monotonic  # the backoff's clocks, one place for a test to set them
+_wall = time.time
 
 
 async def valid_first(request: Request) -> None:
@@ -646,6 +666,9 @@ def _readable(led: Ledger, rid: str, policy: Policy) -> bool:
         return True
     except NotFoundError:
         return False
+
+
+RETIRE_ERROR_REPEAT = 600.0  # seconds between ERROR lines for one schema's failing search retirement (GK-4)
 
 
 def _impact(i: Impact) -> dict:
@@ -1412,9 +1435,11 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
     # (roadmap M1-06): set per session on the pool's connections, or per transaction behind a pooler.
     timeouts = pooling.timeouts_from_env(pooling.SERVER_DEFAULTS)
     max_body = config.get("RECEIPTDB_MAX_BODY_BYTES")
-    # Build the search index in the background once a ledger has enough vectors to need one (H-005).
-    # Off by default: builds take time and memory, so most deployments run `receipt index build` (or the
-    # Helm job) as a setup step; the quick-start kit turns this on.
+    # Build the search index in the background once a ledger has enough vectors to need one (H-005). On by
+    # default since GH-14 (decision 122): one build at a time in a process, every tenant's included, under the one
+    # memory cap every build has (RECEIPTDB_INDEX_BUILD_MEMORY_MB), and a schema whose build failed backs off
+    # (INDEX_RETRY_SECONDS, doubling to about an hour). `off` leaves it to `receipt index build` or the Helm job,
+    # and the server only warns.
     auto_index = config.get("RECEIPTDB_AUTO_INDEX")
     # The default schema's webhook endpoint (ADR-0028); a URL without a secret in the whsec_ form stops the start.
     webhook_target = None
@@ -1435,14 +1460,18 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
     lineage_sink = lineage_sink_from_env()  # the OpenLineage export to a catalog (M3-08); None unless configured
 
     def configure(conn):
-        conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema)))
+        # bounded as the checkout's ping is: a pool worker never waits on a pooler whose database is down
+        with pooling.socket_deadline(conn, pooling.POOL_CHECK_DEADLINE):
+            conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema)))
         if not transactional:  # behind a transaction pooler the session's settings don't follow the request
-            pooling.apply_session_timeouts(conn, timeouts)
+            with pooling.socket_deadline(conn, pooling.POOL_CHECK_DEADLINE):
+                pooling.apply_session_timeouts(conn, timeouts)
         else:  # the search routes' guard (M6-34): server-side cursors refused on an armed connection
             pooling.install_guard(conn)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        index_closing.clear()  # started again after a stop (a test's second client): builds may start again
         if transactional:
             if not config.get("RECEIPTDB_DIRECT_DSN"):
                 raise ReceiptError("RECEIPTDB_POOLER=transaction needs RECEIPTDB_DIRECT_DSN: a connection that "
@@ -1512,7 +1541,7 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
                                            else None)
         if transactional:  # the search routes' guard (M6-34), under tracing's cursor when tracing is on
             kwargs["cursor_factory"] = pooling.pool_cursor_class(tracing.enabled())
-        elif tracing.enabled():  # a client span per statement; nothing is installed when tracing is off
+        elif tracing.enabled():  # a client span per statement; without tracing, the pool's own (GK-1, `pooling.replan_cursor_class`)
             kwargs["cursor_factory"] = tracing.traced_cursor_class()
         app.state.pool = pooling.ReconnectingPool(dsn, configure=configure, kwargs=kwargs,
                                                   min_size=1, max_size=pool_size, timeout=pool_timeout,
@@ -1530,9 +1559,18 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
             dbwatch.compare_at_start(pooled_incarnation, direct_incarnation)
         app.state.database_watch = start_database_watch(separate_direct)  # FZ-4, FZ-5, FZ-8
         tenants = app.state.tenant_schemas() if app.state.tenant_schemas is not None else []
+        if app.state.tenant_schemas is not None:  # GH-6: each tenant's statements are pg_stat_statements entries
+            from . import statements
+            try:
+                with pooled() as conn:
+                    if said := statements.warning(statements.setting(conn), len(tenants)):
+                        log.warning("%s", said)
+            except psycopg.Error as e:  # a check, never a reason not to start
+                log.warning("couldn't read pg_stat_statements.max: %s", str(e).strip().splitlines()[0])
         for schema_name in [schema, *tenants]:
             prepare_ledger(schema_name)  # every tenant's conversion and rebuild, in the background (M3-03)
             _check_index(schema_name)  # say so when a ledger has outgrown exact search (H-005)
+        app.state.search_retirement.track([schema, *tenants])  # the daily full walk reaches a quiet ledger too (GH-12)
         watch = app.state.incarnation_watch = start_incarnation_watch()  # a crash or failover while it runs (M5-10)
         # Push lifecycle events (ADR-0028): the default schema's endpoint from the environment, and each tenant's
         # (Enterprise), by one scheduler on direct connections: its rounds hold session locks, never through the pooler.
@@ -1572,13 +1610,22 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
         app.state.webhooks = scheduler
         for worker in app.state.background:
             worker.start()
+        app.state.metrics_sampler = start_metrics_sampler() if metrics_on else None
         try:
             if app.state.mcp is not None:
                 async with app.state.mcp.session_manager.run():
                     yield
             else:
                 yield
-        finally:
+        finally:  # the requests have ended: the denials' last summaries first, owed since their last line (GH-5)
+            for line in denial_limiter.flush() if denial_limiter is not None else ():
+                log.warning("%s", line)
+            index_closing.set()  # a background build still queued won't start; a running one runs on
+            with index_cond:
+                index_cond.notify_all()
+            app.state.search_retirement.stop()
+            if app.state.metrics_sampler is not None:
+                app.state.metrics_sampler.stop()
             for worker in app.state.background:
                 worker.stop()
             watch.stop()
@@ -1712,6 +1759,19 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
     # `describe(ledger, connectors)` (/v1/status). A plan's `run()` reads the sources with no connection held and its
     # `decide(ledger)`, on a second connection, returns the record IDs to drop. None: every read is the ledger's alone.
     app.state.recheck = None
+    app.state.schema_versions = {}  # (schema, reader): the last version /ready or /v1/status read, while a migration locks it
+
+    def _schema_version(request: Request, led: Ledger, read, reader: str = "status"):
+        """`read()` (a schema's version) under `Ledger.bounded`: while a migration locks `schema_versions`, the one this
+        process last read there; none read yet raises LockNotAvailable at once (/ready: not ready; /v1/status: 503)."""
+        known = request.app.state.schema_versions
+        value = led.bounded(read, ledger_module._LOCKED)
+        if value is ledger_module._LOCKED:
+            if (led.schema(), reader) not in known:
+                raise psycopg.errors.LockNotAvailable("schema_versions is locked (a migration under way)")
+            return known[(led.schema(), reader)]
+        known[(led.schema(), reader)] = value
+        return value
     # At most this many in-flight requests per tenant (Enterprise keys), so one tenant's blocked requests
     # never take every gate slot (issue hunt FB2-9). The default schema's key isn't a tenant.
     app.state.tenant_share = TenantShare(config.get("RECEIPTDB_TENANT_SHARE") or max(1, pool_size // 2))
@@ -1877,31 +1937,73 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
         `request_ledger`, in a transaction."""
         yield from _ledger(request, implicit=implicit_search)
 
-    def _ledger(request: Request, implicit: bool = False):
+    def status_ledger(request: Request, _valid: None = Depends(valid_first)):
+        """`ledger` for /v1/status, its database work bounded by STATUS_DEADLINE: the wait for a connection (the
+        pool's timeout, capped by it), then the scoped BEGIN and settings, the reads and the commit."""
+        yield from _ledger(request, deadline=STATUS_DEADLINE)
+
+    def _ledger(request: Request, implicit: bool = False, deadline: float | None = None):
         tenant_schema = _request_schema(request)
         tenant = _tenant_slot(request)
+        # `deadline`: the request's database budget. The wait for a connection takes the pool's own timeout, capped by
+        # it (a pool-starved request answers 503 touching no connection); the rest, from the checkout on (at least
+        # DEADLINE_FLOOR, so a long wait never shuts a healthy connection down at once), is the Deadline on the one held
+        bound, started, conn = None, time.monotonic(), None
+        pool = request.app.state.pool
+        wait = min(pool.timeout, deadline) if deadline else None
         try:
-            with request.app.state.pool.connection() as conn, \
-                    pooling.scoped(conn, tenant_schema, transactional, schema, timeouts, implicit=implicit):
-                led = Ledger(conn, tenant_schema)
-                led.scanners, led.scan_on_error, led.pii_on_error = scanners, scan_on_error, pii_on_error
-                led.cascade_timeout = timeouts.cascade
-                led.access = _access(request)  # the ledger applies the caller's access itself (M2-16)
-                led.actor = _actor(request, led)
-                led.write_guard = getattr(request.state, "write_guard", None)  # set by the auth (Enterprise quotas)
-                led.setup_wait = WATERMARK_CHECK_WAIT  # holding a main-pool connection: the setup's wait bounded (FY-1)
-                if request.app.state.ledger_setup is not None:
-                    request.app.state.ledger_setup(led)
-                if auto_index:
-                    led.on_index_needed = lambda model, s=tenant_schema: _auto_index(s, model)
-                # A key the key store doesn't hold is asked for once in this request, not once per hit sealed under
-                # it; never across requests, so a key store restored meanwhile is seen by the next one (M5-53).
-                memo = getattr(led.codec, "pass_memo", None)
-                with memo() if memo is not None else nullcontext():
-                    yield led
+            with pool.connection(timeout=wait) as conn:
+                if deadline:
+                    bound = pooling.Deadline(max(deadline - (time.monotonic() - started), DEADLINE_FLOOR))
+                    bound.attach(conn)
+                with pooling.scoped(conn, tenant_schema, transactional, schema, timeouts, implicit=implicit):
+                    yield from _request_led(request, conn, tenant_schema)
+        except psycopg.Error as e:
+            if bound is not None and (raised := bound.unanswered(e)) is not e:
+                raise raised from e
+            if deadline and not isinstance(e, psycopg.OperationalError) and _went_away(e, conn):
+                raise psycopg.OperationalError(f"the database went away during the request ({type(e).__name__}: "
+                                               f"{str(e).strip()})") from e  # 503 unavailable, never a 500
+            raise
         finally:
+            if bound is not None:
+                bound.close()
             if tenant is not None:
                 request.app.state.tenant_share.leave(tenant)
+
+    def _went_away(e: BaseException, conn) -> bool:
+        """Whether `e`, an error other than OperationalError, comes of the database going away under the request: its
+        connection broken or closed, a lost connection or a shutdown (pooling.gone) behind it (raised from it, or while
+        it was handled, as a SAVEPOINT's ROLLBACK is), or "no active transaction" (25P01) inside the request's own:
+        behind a transaction pooler the next statement after the backend died reaches another server, outside it."""
+        if conn is not None and (conn.broken or conn.closed):
+            return True
+        seen = 0
+        while e is not None and seen < 8:
+            if pooling.gone(e) or getattr(e, "sqlstate", None) == "25P01":
+                return True
+            e, seen = e.__cause__ or e.__context__, seen + 1
+        return False
+
+    def _request_led(request: Request, conn, tenant_schema: str):
+        """The request's Ledger on `conn`: the caller's access, actor, guards and hooks."""
+        led = Ledger(conn, tenant_schema)
+        led.scanners, led.scan_on_error, led.pii_on_error = scanners, scan_on_error, pii_on_error
+        led.cascade_timeout = timeouts.cascade
+        led.access = _access(request)  # the ledger applies the caller's access itself (M2-16)
+        led.actor = _actor(request, led)
+        led.write_guard = getattr(request.state, "write_guard", None)  # set by the auth (Enterprise quotas)
+        led.setup_wait = WATERMARK_CHECK_WAIT  # holding a main-pool connection: the setup's wait bounded (FY-1)
+        if request.app.state.ledger_setup is not None:
+            request.app.state.ledger_setup(led)
+        if auto_index:
+            led.on_index_needed = lambda model, s=tenant_schema: _auto_index(s, model)
+        poke_on_status_change(led, tenant_schema)
+        # A key the key store doesn't hold is asked for once in this request, not once per hit sealed under
+        # it; never across requests, so a key store restored meanwhile is seen by the next one (M5-53).
+        memo = getattr(led.codec, "pass_memo", None)
+        with memo() if memo is not None else nullcontext():
+            yield led
 
     # The routes that recheck at the source, or call a model, run between two connections, never holding one while
     # they wait (issue hunt FB-11; ADR-0031 T-1): one to read, none while the source or the model answers, another to
@@ -1960,9 +2062,12 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
             return JSONResponse({"error": "StatementTimeout", "detail": f"a statement exceeded the statement timeout "
                                  f"({timeouts.statement:g} s, RECEIPTDB_STATEMENT_TIMEOUT); retry, narrow the request, "
                                  "or raise the limit"}, status_code=503, headers={"Retry-After": "1"})
-        if state == "55P03":  # lock_timeout
-            return JSONResponse({"error": "Busy", "detail": f"waited {timeouts.lock:g} s (RECEIPTDB_LOCK_TIMEOUT) for a "
-                                 "lock held by another request; retry"}, status_code=503, headers={"Retry-After": "1"})
+        if state == "55P03":  # lock_timeout: RECEIPTDB_LOCK_TIMEOUT's, or a shorter wait (status's, ledger.STATUS_LOCK_WAIT)
+            waited = min(elapsed, timeouts.lock) if timeouts.lock else elapsed
+            limit = f"{timeouts.lock:g} s" if timeouts.lock else "unset"
+            return JSONResponse({"error": "Busy", "detail": f"waited {waited:.1f} s for a lock held by another request "
+                                 f"(RECEIPTDB_LOCK_TIMEOUT is {limit}); retry"},
+                                status_code=503, headers={"Retry-After": "1"})
         if state in ("40P01", "40001"):
             return JSONResponse({"error": "Conflict", "detail": "the request conflicted with a concurrent change; retry"},
                                 status_code=409, headers={"Retry-After": "1"})
@@ -2011,13 +2116,19 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
         key = getattr(request.state, "key", None)
         target = key.schema if key is not None else schema
         label = "default" if key is None or getattr(key, "tenant", None) is None else key.tenant  # the name (AY-12)
-        suppressed = denial_limiter.admit(target) if denial_limiter is not None else None  # None: not recorded
+        if denial_limiter is None:
+            suppressed = None  # None: not recorded
+        elif key is None:  # no known key: its address's and key ID's limits too, one a minute past the burst (GJ-6)
+            suppressed = denial_limiter.admit_source(target, *denial_sources(
+                request.headers.get("authorization"), request.client.host if request.client else None))
+        else:
+            suppressed = denial_limiter.admit(target)
         if _metrics is not None and metrics_on:  # counted whatever the limit, 0 included (AH-4)
             _metrics.observe_denial(label, status, "suppressed" if suppressed is None else "recorded")
         if suppressed is None:
-            if denial_limiter is not None and denial_limiter.suppressing(target):
-                log.warning("over RECEIPTDB_DENIALS_PER_MINUTE (%d) access denials in %s: counting the rest until "
-                            "the rate falls", denial_limiter.per_minute, target)
+            if denial_limiter is not None:  # the start of suppression, then a summary at most once a minute (GH-5)
+                for line in denial_limiter.report(target):
+                    log.warning("%s", line)
             return
         route = route or getattr(request.scope.get("route"), "path", None) or "unmatched"  # the template, never the raw path
         user = getattr(request.state, "denied_user", None)
@@ -2095,8 +2206,11 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
                 with app.state.pool.connection(timeout=2) as conn, \
                         pooling.scoped(conn, schema, transactional, schema, timeouts):
                     listed = {s: n for n, s in app.state.tenant_list(conn)}
+                app.state.search_retirement.retain({schema, *listed})  # a removed tenant's runs are forgotten
+                app.state.search_retirement.track(listed)  # and a new one is looked in on
                 names.update(listed)  # a tenant removed since keeps the name it had: a failure in its last moments
                 names_read[0] = time.monotonic()
+                forget_index_schemas({schema, *listed})  # but not its index backoff or search check (GH-14)
             except Exception:  # noqa: BLE001 - only a label: the last one read, or the schema, stands in
                 pass
         return names.get(schema_name, schema_name)
@@ -2223,6 +2337,9 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
                 replication_cache.update(at=time.monotonic(), value=state["synchronous"])
             if metrics_on:
                 _metrics.observe_database_watch(state)
+            # the denials' summaries a quiet minute has owed (GH-5), on the watch's timer rather than a thread of their own
+            for line in denial_limiter.due() if denial_limiter is not None else ():
+                log.warning("%s", line)
         watch = dbwatch.DatabaseWatch(connect, lambda conn: incarnation.current(conn, schema, incarnation_home()),
                                       pooled_incarnation if separate_direct else None, observe)
         watch.tick()  # the first reading now: the gauges and any warning from the start
@@ -2240,7 +2357,9 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
             if app.state.tenant_list is None:
                 return [schema]
             with pooled() as conn:
-                return [schema, *(s for _, s in app.state.tenant_list(conn))]
+                ledgers = [schema, *(s for _, s in app.state.tenant_list(conn))]
+            forget_index_schemas(ledgers)  # a tenant removed since: its index backoff and check go (GH-14)
+            return ledgers
 
         def changed() -> None:
             # A restore that carried unlogged data brings back a search copy from before erasures the key store has
@@ -2268,78 +2387,404 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
         watch.start()
         return watch
 
-    indexing: set[str] = set()
-    indexing_lock = threading.Lock()
+    # The search index's background builds (GH-14): every build this server starts (RECEIPTDB_AUTO_INDEX's and
+    # POST /v1/ann-index's) goes through one builder thread a process, which takes the queued schemas first in, first
+    # out (a schema is queued once). Before the head of the queue, it takes the database's build turn on one connection
+    # (`ledger.try_build_turn`: every ReceiptDB build takes it, `receipt index build` and the Helm job too), so one
+    # build runs at a time in the database whatever the workers and replicas. A missed turn costs one connection and one
+    # statement, and the whole queue waits INDEX_TURN_RETRY_SECONDS before the next probe: a process asks once per
+    # interval, however many ledgers it has queued (`queued` in /v1/status), holding nothing meanwhile
+    # (pg_try_advisory_lock, never a blocking wait: GH-7's D1), and nothing counts as a failure. Across processes the
+    # turn goes to whichever probes first after it is freed: no order between them, but every process asks again each
+    # interval, so none waits for ever while builds end (L3 of Fable's read).
+    index_cond = threading.Condition()
+    index_queue: deque[dict] = deque()  # the jobs, in turn: schema, model, dim, only_if_needed, automatic
+    index_queued: dict[str, dict] = {}  # schema -> its job, while it waits in the queue
+    index_current: set[str] = set()  # the schema being built here now
+    index_failed: dict[str, dict] = {}  # schema -> its last failure: failures in a row, error, sqlstate, when, retry
+    auto_index_checked: dict[str, float] = {}  # schema -> when a search last had this checked
+    index_closing = threading.Event()  # the app is stopping: what is still queued won't start
+    builder: list[threading.Thread | None] = [None]  # the builder thread, while it has work
+    turn_after = [0.0]  # the database's turn was another build's, or the builder couldn't connect: its next round
+    builder_failed: dict = {}  # the builder's connection failing: failures in a row, error, sqlstate, at, retry_at
+    app.state.index_closing = index_closing
+
+    def index_backing_off(schema_name: str) -> bool:
+        """Whether an automatic build of this schema waits out the backoff of the failures before it."""
+        with index_cond:
+            failed = index_failed.get(schema_name)
+            return failed is not None and failed["retry"] is not None and _clock() < failed["retry"]
+
+    def index_settled(schema_name: str) -> None:
+        """The schema's index is there, however it got built: no failure to report, no backoff to wait out."""
+        with index_cond:
+            index_failed.pop(schema_name, None)
+
+    app.state.index_settled = index_settled
+
+    def forget_index_schemas(present: list[str] | set[str]) -> None:
+        """Ledgers no longer listed (a tenant removed, by any replica or `receipt-ee tenant remove`): their entries go."""
+        keep = set(present)
+        with index_cond:
+            for table in (index_failed, auto_index_checked):
+                for name in [n for n in table if n not in keep]:
+                    del table[name]
+
+    def forget_index_schema(schema_name: str) -> None:
+        with index_cond:
+            index_failed.pop(schema_name, None)
+            auto_index_checked.pop(schema_name, None)
+
+    def index_background(schema_name: str, ann: dict, deployment: bool) -> dict:
+        """What this process knows of a schema's background build, for `/v1/status`: `queued` while it waits in the
+        queue (its turn here, or the database's), and `last_failure` until an index is there: `failures` (automatic
+        builds failed in a row), `at`, `retry_at` (when an automatic build is tried again; null when it isn't waiting)
+        and `sqlstate`; the error's text (`error`: it can name hosts, roles and paths) to the deployment's callers only,
+        as with the replication summary (GA-8). A ready index with nothing left over clears it, built here or not.
+        `builder_failure`, to the deployment's callers: the process's builder couldn't connect (`builder_failure`)."""
+        if ann.get("state") == "ready" and not ann.get("leftover"):
+            index_settled(schema_name)
+        out: dict = {}
+        with index_cond:
+            if schema_name in index_queued:
+                out["queued"] = True
+            failed = index_failed.get(schema_name)
+            if failed is not None:
+                keys = ("failures", "at", "retry_at", "sqlstate") + (("error",) if deployment else ())
+                out["last_failure"] = {k: failed[k] for k in keys}
+            if builder_failed and deployment:  # the process's, so the deployment's callers'
+                out["builder_failure"] = dict(builder_failed)
+        return out
+
+    app.state.index_background = index_background
+    retire_errors: dict[str, float] = {}  # schema -> when its run's error was last logged at ERROR
+    retire_errors_lock = threading.Lock()
+
+    def retire_for_search(schema_name: str) -> dict:
+        """What search reads, kept to live data (GH-12): `Ledger.retire_for_search` in the background, on a connection
+        of its own (a session advisory lock; seconds of batches hold no pool slot). Never `Ledger.connect`, which creates
+        the schema: a tenant removed meanwhile is reported gone (its `records` table), and forgotten."""
+        try:
+            extra = {"cursor_factory": tracing.traced_cursor_class()} if tracing.enabled() else {}  # as Ledger.connect's
+            conn = pooling.connect(direct_dsn, row_factory=dict_row, autocommit=True, **extra)
+            try:
+                if not conn.execute("SELECT to_regclass(format('%%I.records', %s::text)) IS NOT NULL AS e",
+                                    (schema_name,)).fetchone()["e"]:
+                    if metrics_on:  # a removed tenant's series goes with it
+                        _metrics.forget_search_retire_held(label_name(schema_name))
+                    return {"gone": True}
+                conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema_name)))
+                pooling.apply_session_timeouts(conn, timeouts)
+                led = Ledger(conn, schema_name)
+                if app.state.ledger_setup is not None:
+                    app.state.ledger_setup(led)
+                result = led.retire_for_search(full_after=config.get("RECEIPTDB_SEARCH_RETIRE_FULL_INTERVAL"))
+                if metrics_on:  # how long its watermark has waited on an open transaction (0: not waiting)
+                    _metrics.observe_search_retire_held(label_name(schema_name), result.get("held_seconds", 0.0))
+                return result
+            finally:
+                conn.close()
+        except Exception as e:
+            # The database going away is pooling's to rate-limit; the run's own error is logged with its traceback once
+            # every RETIRE_ERROR_REPEAT seconds a schema (GK-4), as the worker retries it within minutes.
+            if pooling.gone(e):  # the worker's probe tells an outage from this ledger's own lost connection, and
+                # logs and counts that ledger's (`search_retirement`)
+                return {"down": True, "error": (str(e).strip().splitlines() or [type(e).__name__])[0]}
+            else:
+                now = time.monotonic()
+                with retire_errors_lock:
+                    due = now - retire_errors.get(schema_name, float("-inf")) >= RETIRE_ERROR_REPEAT
+                    if due:
+                        retire_errors[schema_name] = now
+                if due:
+                    log.error("taking retired records out of what search reads in schema %s failed", schema_name,
+                              exc_info=e)
+                else:
+                    log.debug("taking retired records out of what search reads in schema %s failed again: %s",
+                              schema_name, e)
+            background_failed("search_retirement", label_name(schema_name))
+            return {}
+
+
+    full_every = config.get("RECEIPTDB_SEARCH_RETIRE_FULL_INTERVAL")
+    def retirement_probe() -> bool:
+        """Whether the database answers at all: a direct connection and `SELECT 1`, of no ledger's (the outage probe)."""
+        try:
+            conn = pooling.connect(direct_dsn, autocommit=True)
+            try:
+                conn.execute("SELECT 1")
+                return True
+            finally:
+                conn.close()
+        except Exception:  # noqa: BLE001 - not answering is the answer
+            return False
+
+    app.state.search_retirement = search_retirement.SearchRetirement(
+        config.get("RECEIPTDB_SEARCH_RETIRE_INTERVAL"), retire_for_search,
+        check_every=min(3600.0, full_every) if full_every else 0.0, probe=retirement_probe,
+        on_failure=lambda schema_name, why: background_failed("search_retirement", label_name(schema_name)))
+
+    def poke_on_status_change(led: Ledger, schema_name: str) -> None:
+        """Every ledger the server makes for a request, an MCP tool or a background worker tells the retirement of its
+        status changes (cascades, holds)."""
+        led.on_status_changed = lambda: app.state.search_retirement.poke(schema_name)
+        app.state.search_retirement.track([schema_name])  # a tenant made after startup, from its first use (a set lookup)
+
+    app.state.poke_on_status_change = poke_on_status_change
 
     def build_ann_index(schema_name: str, model: str | None = None, dim: int | None = None,
-                        only_if_needed: bool = False) -> None:
-        """Build a ledger's search index in the background: one thread per schema here, on its own
-        connection (no gate slot, no pooled connection held for minutes), and one build per model across
-        replicas (an advisory lock; another replica's build is reported as `building`). The build runs
-        CONCURRENTLY, so writes and searches keep working meanwhile (issue hunt FB2-3)."""
-        with indexing_lock:
-            if schema_name in indexing:
+                        only_if_needed: bool = False, automatic: bool = False) -> None:
+        """Queue a ledger's search index build for the builder thread: on its own connection (no gate slot, no pooled
+        connection held for minutes), one at a time in this process and, through the database's build turn, in the
+        database; one build per model across replicas besides (an advisory lock; another's build is reported as
+        `building`). The build runs CONCURRENTLY, so writes and searches keep working meanwhile (issue hunt FB2-3).
+        `automatic` (RECEIPTDB_AUTO_INDEX's triggers): not while the schema's failures back off."""
+        if automatic and index_backing_off(schema_name):
+            return
+        with index_cond:
+            if index_closing.is_set():
                 return
-            indexing.add(schema_name)
+            if schema_name not in index_current:
+                job = index_queued.get(schema_name)
+                if job is not None:  # queued once; an explicit ask makes the queued job explicit
+                    if not automatic:
+                        job.update(model=model or job["model"], dim=dim if dim is not None else job["dim"],
+                                   only_if_needed=False, automatic=False)
+                else:
+                    job = {"schema": schema_name, "model": model, "dim": dim, "only_if_needed": only_if_needed,
+                           "automatic": automatic}
+                    index_queue.append(job)
+                    index_queued[schema_name] = job
+            # Whatever was queued, before: a builder that died would leave the queue `queued` for good
+            if index_queue and (builder[0] is None or not builder[0].is_alive()):
+                builder[0] = threading.Thread(target=build_queue, name=f"ann-index-builder-{schema}", daemon=True)
+                builder[0].start()
+            index_cond.notify_all()
 
-        def run():
+    def build_queue() -> None:
+        """The builder thread: the queue's jobs in turn, until it is empty (the next build starts another). Nothing a
+        job raises ends it: a thread that died would leave its schemas `queued` for good."""
+        while True:
+            with index_cond:
+                while True:
+                    if index_closing.is_set() or not index_queue:
+                        if index_closing.is_set():
+                            index_queue.clear()
+                            index_queued.clear()
+                        builder[0] = None
+                        return
+                    wait = turn_after[0] - _clock()
+                    if wait <= 0:
+                        break
+                    index_cond.wait(min(wait, 1.0))  # the turn was taken: a stop wakes it sooner
             try:
-                led = Ledger.connect(direct_dsn, schema_name)  # a session lock, and CONCURRENTLY needs no transaction
-                try:
-                    if app.state.ledger_setup is not None:
-                        app.state.ledger_setup(led)
-                    state = led.ann_index_state(model)
-                    if state["model"] is None:
-                        return
-                    if state["leftover"]:
-                        # an interrupted rebuild's index beside the model's: any build finishes or clears it, needed or not
-                        log.info("clearing what an interrupted rebuild of the search index for %s left in schema %s",
-                                 state["model"], schema_name)
-                    elif state["state"] == "ready" or (only_if_needed and not state["needed"]):
-                        return
-                    else:
-                        log.info("building the search index for %s in schema %s", state["model"], schema_name)
-                    started = time.perf_counter()
-                    result = led.create_ann_index(state["model"], dim)
-                    if result["state"] != "ready":
-                        return  # another process is building it
-                    if result["cleared"]:
-                        log.info("dropped %s, left in schema %s by an interrupted rebuild of the search index for %s",
-                                 ", ".join(result["cleared"]), schema_name, state["model"])
-                    if result["adopted"] and result["replaced"]:
-                        log.info("finished an interrupted rebuild of the search index for %s in schema %s: its "
-                                 "replacement (m=%d, ef_construction=%d) took the old index's place",
-                                 state["model"], schema_name, result["m"], result["ef_construction"])
-                    elif result["adopted"]:
-                        log.info("adopted the search index for %s in schema %s that no build had recorded (m=%d, "
-                                 "ef_construction=%d): %d vectors", state["model"], schema_name, result["m"],
-                                 result["ef_construction"], result["vectors"])
-                    elif state["state"] != "ready":
-                        log.info("built the search index for %s in schema %s: %d vectors in %.0f s",
-                                 state["model"], schema_name, result["vectors"], time.perf_counter() - started)
-                finally:
-                    led.close()
-            except Exception as e:  # noqa: BLE001 - the next search that needs it asks again
-                pooling.log_failure(log, e, "building the search index in schema %s failed", schema_name)
-                background_failed("index", label_name(schema_name))
-            finally:
-                with indexing_lock:
-                    indexing.discard(schema_name)
+                build_next()
+            except Exception:  # noqa: BLE001 - the builder goes on; the next probe waits its interval
+                log.exception("the search index builder's round failed")
+                with index_cond:
+                    turn_after[0] = _clock() + INDEX_TURN_RETRY_SECONDS
 
-        threading.Thread(target=run, name=f"ann-index-{schema_name}", daemon=True).start()
+    def build_next() -> None:
+        """One round: the database's build turn on a connection of its own, then the queue's head built on it, or,
+        with the turn another build's, the whole queue waits one interval."""
+        try:
+            extra = {"cursor_factory": tracing.traced_cursor_class()} if tracing.enabled() else {}  # as Ledger.connect's
+            conn = pooling.connect(direct_dsn, row_factory=dict_row, autocommit=True, **extra)  # session locks
+        except Exception as e:  # noqa: BLE001 - the database away, or the DSN wrong: reported, and backed off
+            builder_failure(e)
+            return
+        with index_cond:
+            builder_failed.clear()
+        try:
+            if not try_build_turn(conn):
+                with index_cond:
+                    turn_after[0] = _clock() + INDEX_TURN_RETRY_SECONDS
+                    waiting = list(index_queued)
+                log.debug("the database's build turn is another build's: %d queued here wait (%s)", len(waiting),
+                          ", ".join(waiting))
+                return
+            try:
+                with index_cond:
+                    if not index_queue:
+                        return
+                    job = index_queue.popleft()
+                    name = job["schema"]
+                    del index_queued[name]
+                    index_current.add(name)
+                try:
+                    if build(conn, name, job["model"], job["dim"], job["only_if_needed"]) == "ready":
+                        index_settled(name)
+                except Exception as e:  # noqa: BLE001 - the next search that needs it asks again, after the backoff
+                    try:
+                        dropped = (isinstance(e, (psycopg.errors.InvalidSchemaName, psycopg.errors.UndefinedTable))
+                                   and ledger_gone(conn, name))
+                        index_failure(name, e, job["automatic"], dropped)
+                    except Exception:  # noqa: BLE001 - reporting it failed too: said, and the builder goes on
+                        log.exception("reporting the failed search index build in schema %s failed", name)
+                finally:
+                    with index_cond:
+                        index_current.discard(name)
+            finally:
+                release_build_turn(conn)
+        finally:
+            conn.close()
+
+    def builder_failure(e: Exception) -> None:
+        """The builder couldn't connect (RECEIPTDB_DIRECT_DSN wrong, the database away): its queue backs off as a
+        failed build does (the database gone: the first interval, no failure counted), `/v1/status` says so to the
+        deployment's callers (`ann_index.builder_failure`), each queued ledger counts in the failure metric (not
+        while the database is away, as the backoff doesn't count it), and the log has one line a try, no traceback."""
+        gone = pooling.gone(e)
+        error = (str(e).strip().splitlines() or [type(e).__name__])[0][:300]
+        now, wall = _clock(), _wall()
+        with index_cond:
+            n = builder_failed.get("failures", 0) + (0 if gone else 1)
+            wait = INDEX_RETRY_SECONDS if gone else min(INDEX_RETRY_SECONDS * 2 ** (n - 1), INDEX_RETRY_MAX_SECONDS)
+            turn_after[0] = now + wait
+            retry_at = datetime.fromtimestamp(wall + wait, timezone.utc).isoformat(timespec="seconds")
+            builder_failed.update(failures=n, error=error, sqlstate=getattr(e, "sqlstate", None), retry_at=retry_at,
+                                  at=datetime.fromtimestamp(wall, timezone.utc).isoformat(timespec="seconds"))
+            waiting = list(index_queued)
+        log.warning("the search index builder couldn't connect (%s): %d queued ledger(s) wait, tried again at %s",
+                    error, len(waiting), retry_at)
+        if not gone:
+            for name in waiting:
+                background_failed("index", label_name(name))
+
+    def ledger_gone(conn, schema_name: str) -> bool:
+        """Whether the schema's ledger is gone (its `records` table): what tells a removed tenant from a build's own
+        missing-relation error. Unreadable (the connection broken too): not gone, a failure like any other."""
+        try:
+            return not conn.execute("SELECT to_regclass(format('%%I.records', %s::text)) IS NOT NULL AS e",
+                                    (schema_name,)).fetchone()["e"]
+        except Exception:  # noqa: BLE001 - a failure to report, not a ledger to forget
+            return False
+
+    def index_failure(schema_name: str, e: Exception, automatic: bool, dropped: bool = False) -> None:
+        """A build failed: an automatic one doubles the schema's wait (INDEX_RETRY_SECONDS up to
+        INDEX_RETRY_MAX_SECONDS); the database gone away (a failover, a restart) counts no failure and waits the first
+        interval; an explicit one (POST /v1/ann-index) is reported and leaves the automatic wait as it was. A ledger
+        dropped between the builder's check and the build (a tenant removed; `dropped`: its `records` table checked
+        gone after the error) is let go quietly: nothing to report. Any other missing relation is a failure."""
+        if dropped:
+            log.info("schema %s has no ledger any more (a tenant removed?): its search index isn't built", schema_name)
+            forget_index_schema(schema_name)
+            return
+        gone = pooling.gone(e)
+        error = (str(e).strip().splitlines() or [type(e).__name__])[0][:300]
+        sqlstate = next((getattr(c, "sqlstate", None) for c in (e, e.__cause__) if getattr(c, "sqlstate", None)), None)
+        now, wall = _clock(), _wall()
+        with index_cond:
+            prev = index_failed.get(schema_name) or {"failures": 0, "retry": None, "retry_at": None}
+            n, retry, retry_at = prev["failures"], prev["retry"], prev["retry_at"]
+            if automatic:
+                if not gone:
+                    n += 1
+                wait = INDEX_RETRY_SECONDS if gone else min(INDEX_RETRY_SECONDS * 2 ** (n - 1), INDEX_RETRY_MAX_SECONDS)
+                retry = now + wait
+                retry_at = datetime.fromtimestamp(wall + wait, timezone.utc).isoformat(timespec="seconds")
+            index_failed[schema_name] = {
+                "failures": n, "error": error, "sqlstate": sqlstate, "retry": retry, "retry_at": retry_at,
+                "at": datetime.fromtimestamp(wall, timezone.utc).isoformat(timespec="seconds")}
+        pooling.log_failure(log, e, "building the search index in schema %s failed (%s; an automatic build is tried "
+                            "again %s)", schema_name, f"{n} failed in a row" if automatic else "asked for",
+                            f"at {retry_at} at the earliest" if retry_at else "after the next search")
+        background_failed("index", label_name(schema_name))
+
+    def build(conn, schema_name: str, model: str | None, dim: int | None, only_if_needed: bool) -> str:
+        """One build, on the builder's connection (holding the database's build turn): `ready` when the index is there
+        at its end (built, adopted, or already ready), `none` when nothing was needed, the ledger is gone, or another
+        process holds the model's build. A schema with no ledger (a tenant removed since it was queued) is dropped,
+        never created: `Ledger.connect` would make it."""
+        if not conn.execute("SELECT to_regclass(format('%%I.records', %s::text)) IS NOT NULL AS e",
+                            (schema_name,)).fetchone()["e"]:
+            log.info("schema %s has no ledger any more (a tenant removed?): its search index isn't built", schema_name)
+            forget_index_schema(schema_name)
+            return "none"
+        conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema_name)))
+        build_timeouts = pooling.timeouts_from_env()  # as Ledger.connect's: no limits unless the environment sets them
+        pooling.apply_session_timeouts(conn, build_timeouts)
+        led = Ledger(conn, schema_name)
+        led.cascade_timeout, led.dsn = build_timeouts.cascade, direct_dsn
+        if app.state.ledger_setup is not None:
+            app.state.ledger_setup(led)
+        state = led.ann_index_state(model)
+        if state["model"] is None:
+            return "none"
+        if not state["leftover"]:
+            if state["state"] == "ready":
+                return "ready"
+            if only_if_needed and not state["needed"]:
+                return "none"
+        if state["leftover"]:
+            # an interrupted rebuild's index beside the model's: any build finishes or clears it, needed or not
+            log.info("clearing what an interrupted rebuild of the search index for %s left in schema %s",
+                     state["model"], schema_name)
+        else:
+            log.info("building the search index for %s in schema %s", state["model"], schema_name)
+        started = time.perf_counter()
+        result = led.create_ann_index(state["model"], dim)
+        if result["state"] != "ready":
+            return "none"  # another process holds the model's build
+        if result["cleared"]:
+            log.info("dropped %s, left in schema %s by an interrupted rebuild of the search index for %s",
+                     ", ".join(result["cleared"]), schema_name, state["model"])
+        if result["adopted"] and result["replaced"]:
+            log.info("finished an interrupted rebuild of the search index for %s in schema %s: its "
+                     "replacement (m=%d, ef_construction=%d) took the old index's place",
+                     state["model"], schema_name, result["m"], result["ef_construction"])
+        elif result["adopted"]:
+            log.info("adopted the search index for %s in schema %s that no build had recorded (m=%d, "
+                     "ef_construction=%d): %d vectors", state["model"], schema_name, result["m"],
+                     result["ef_construction"], result["vectors"])
+        elif state["state"] != "ready":
+            log.info("built the search index for %s in schema %s: %d vectors in %.0f s",
+                     state["model"], schema_name, result["vectors"], time.perf_counter() - started)
+        return "ready"
 
     app.state.build_ann_index = build_ann_index
 
-    auto_index_checked: dict[str, float] = {}  # schema -> when a search last had this checked
+    # The background counts' own ceilings (GH-16): a minute a statement and 5 s for a lock, or the operator's
+    # RECEIPTDB_STATEMENT_TIMEOUT and RECEIPTDB_LOCK_TIMEOUT where higher (0, no limit, stays no limit)
+    count_timeouts = pooling.Timeouts(
+        statement=0 if timeouts.statement == 0 else max(timeouts.statement or 0, status_counts.STATEMENT_SECONDS),
+        lock=0 if timeouts.lock == 0 else max(timeouts.lock or 0, status_counts.LOCK_SECONDS))
+
+    def count_for_status(schema_name: str, model: str | None):
+        """/v1/status's exact counts of a large ledger, in the background (GH-16): on a direct connection of its own,
+        as an index build is, so the seconds they take at 10M chunks hold no pool slot, with `count_timeouts`. A
+        schema without a ledger (a tenant dropped meanwhile) is GONE: never created, as `Ledger.connect` would."""
+        from psycopg import sql
+        from psycopg.rows import dict_row
+        conn = pooling.connect(direct_dsn, row_factory=dict_row, autocommit=True)
+        try:
+            pooling.apply_session_timeouts(conn, count_timeouts)
+            if conn.execute("SELECT to_regclass(format('%%I.records', %s::text)) AS t",
+                            (schema_name,)).fetchone()["t"] is None:
+                return status_counts.GONE
+            conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema_name)))
+            return Ledger(conn, schema_name).status_counts(model)
+        finally:
+            conn.close()
+
+    app.state.status_counts = status_counts.StatusCounts(config.get("RECEIPTDB_STATUS_COUNTS_INTERVAL"),
+                                                         count_for_status,
+                                                         workers=config.get("RECEIPTDB_STATUS_COUNTS_WORKERS"))
 
     def _auto_index(schema_name: str, model: str) -> None:
-        """After an exact search (no index): build one if the ledger needs it, checking at most once a minute."""
-        now = time.monotonic()
-        with indexing_lock:
-            if now - auto_index_checked.get(schema_name, -60.0) < 60.0:
+        """After an exact search (no index): build one if the ledger needs it, checking at most once a minute
+        (INDEX_CHECK_SECONDS), and not while the schema's failed builds back off."""
+        if index_backing_off(schema_name):
+            return  # checked before the minute's stamp: the first search after the backoff asks at once
+        now = _clock()
+        with index_cond:
+            last = auto_index_checked.get(schema_name)
+            if last is not None and now - last < INDEX_CHECK_SECONDS:
                 return
             auto_index_checked[schema_name] = now
-        build_ann_index(schema_name, model, only_if_needed=True)
+        build_ann_index(schema_name, model, only_if_needed=True, automatic=True)
+
+    app.state.auto_index = _auto_index
 
     def _check_index(schema_name: str) -> None:
         """At startup: warn when a ledger has outgrown exact search, and build the index if that's on."""
@@ -2351,14 +2796,14 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
             return
         if state["leftover"]:
             if auto_index:
-                build_ann_index(schema_name, only_if_needed=True)
+                build_ann_index(schema_name, only_if_needed=True, automatic=True)
             else:
                 log.warning("an interrupted rebuild left an index beside the %s search index in schema %s: nothing "
                             "searches it and every vector write maintains it. Run `receipt index build` (it finishes or "
                             "clears it), or set RECEIPTDB_AUTO_INDEX=on (docs/ops/scaling.md)", state["model"], schema_name)
         if state["needed"]:
             if auto_index:
-                build_ann_index(schema_name, only_if_needed=True)
+                build_ann_index(schema_name, only_if_needed=True, automatic=True)
             else:
                 log.warning("schema %s has at least %d %s vectors and no search index (%s): search is exact and "
                             "grows with the corpus. Run `receipt index build`, POST /v1/ann-index, or set "
@@ -2431,11 +2876,9 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
                 # the API is authenticated and its metrics would be open to anyone who reaches the port (F-32, ADR-0033)
                 raise HTTPException(401, "metrics require RECEIPTDB_METRICS_TOKEN: set it for the scraper, or "
                                          "RECEIPTDB_METRICS_PUBLIC=1 to serve them open")
-            body, content_type = _metrics.render(getattr(request.app.state, "pool", None), _sample_operational)
+            body, content_type = _metrics.render(getattr(request.app.state, "pool", None), _operational)
             return Response(body, media_type=content_type)
 
-    operational_cache: dict = {"at": 0.0, "value": None}
-    operational_lock = threading.Lock()
     # The DSR gauges' last values by ledger schema, (when, `operational_stats()["dsr"]`): computed once a minute, not
     # every sample, since their cost grows with the open requests and what they hold (FR-1; docs/ops/monitoring.md)
     dsr_cache: dict = {}
@@ -2450,67 +2893,77 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
             replication_cache["at"] = now
         return replication_cache["value"]
 
-    def _sample_operational() -> dict:
-        """What waits in each ledger (the default schema and the tenants, bounded like every tenant label)
-        and whether the webhook scheduler runs, for /metrics; sampled at most every 10 s, since a scrape
-        must never load the database."""
+    def _take_operational(conn) -> dict:
+        """The database's part of the operational metrics (GH-4 4a), on the metrics sampler's own direct connection
+        (receiptdb/metrics_sampler.py), never a scrape's: what waits in each ledger (the default schema and the tenants,
+        bounded like every tenant label), the synchronous standby, OneTrust's poll. Raises to fail the sample, so the
+        last one stands, whole: an empty or partial map would read to `render` as every tenant it misses removed, and
+        drop its connector series, an overdue one's included, for the outage (CC-10)."""
         now = time.monotonic()
-        with operational_lock:
-            if operational_cache["value"] is not None and now - operational_cache["at"] < 10.0:
-                return operational_cache["value"]
+        with pooling.scoped(conn, schema, False):
+            synchronous = _sample_replication(conn, now)
+            tenants = app.state.tenant_list(conn) if app.state.tenant_list is not None else []  # by name (AY-12)
         queues = {}
-        synchronous = replication_cache["value"]
-        try:
-            with app.state.pool.connection(timeout=2) as conn:
-                with pooling.scoped(conn, schema, transactional, schema, timeouts):
-                    synchronous = _sample_replication(conn, now)
-                tenants = []
-                if app.state.tenant_list is not None:  # by name, as every tenant series is labelled (AY-12)
-                    with pooling.scoped(conn, schema, transactional, schema, timeouts):
-                        tenants = app.state.tenant_list(conn)
-                for label, name in [("default", schema), *tenants]:
-                    label = _metrics.tenant_label(label) if label != "default" else "default"
-                    if label == "other":
-                        continue
-                    with pooling.scoped(conn, name, transactional, schema, timeouts):
-                        last = dsr_cache.get(name)
-                        fresh = last is None or now - last[0] >= DSR_SAMPLE_SECONDS
-                        queues[label] = Ledger(conn, name).operational_stats(dsr=fresh)
-                        if fresh:
-                            dsr_cache[name] = (now, queues[label]["dsr"])
-                        else:
-                            queues[label]["dsr"] = last[1]
-                        if name != schema and app.state.tenant_disabled is not None \
-                                and (queues[label].get("connectors") or queues[label].get("imports")) \
-                                and app.state.tenant_disabled(conn, name):
-                            # Its watchers skip their passes on purpose, and its imports are refused: no series to page
-                            # on until it is enabled (CC-2)
-                            queues[label]["connectors"] = {} if queues[label].get("connectors") is not None else None
-                            queues[label]["imports"] = {}
-        except Exception as e:  # noqa: BLE001 - a scrape never fails over the database; the last sample stands
-            pooling.log_failure(log, e, "sampling operational metrics failed")
-            # Not the empty or partial map: `render` would take every tenant it misses as removed and drop its
-            # connector series, an overdue one's included, for the outage (CC-10)
-            with operational_lock:
-                last = operational_cache["value"]
-            queues = last["queues"] if last is not None else {}
-        poller = getattr(app.state, "onetrust", None)
+        for label, name in [("default", schema), *tenants]:
+            label = _metrics.tenant_label(label) if label != "default" else "default"
+            if label == "other":
+                continue
+            with pooling.scoped(conn, name, False):
+                last = dsr_cache.get(name)
+                fresh = last is None or now - last[0] >= DSR_SAMPLE_SECONDS
+                queues[label] = Ledger(conn, name).operational_stats(dsr=fresh)
+                if fresh:
+                    dsr_cache[name] = (now, queues[label]["dsr"])
+                else:
+                    queues[label]["dsr"] = last[1]
+                if name != schema and app.state.tenant_disabled is not None \
+                        and (queues[label].get("connectors") or queues[label].get("imports")) \
+                        and app.state.tenant_disabled(conn, name):
+                    # Its watchers skip their passes on purpose, and its imports are refused: no series to page
+                    # on until it is enabled (CC-2)
+                    queues[label]["connectors"] = {} if queues[label].get("connectors") is not None else None
+                    queues[label]["imports"] = {}
         onetrust_status = None
+        poller = getattr(app.state, "onetrust", None)
         if poller is not None:
             try:
                 from . import onetrust as ot
-                with app.state.pool.connection(timeout=2) as conn, \
-                        pooling.scoped(conn, schema, transactional, schema, timeouts):
+                with pooling.scoped(conn, schema, False):
                     onetrust_status = ot.status(conn, poller.interval)
-            except Exception as e:  # noqa: BLE001 - as above
+            except Exception as e:  # noqa: BLE001 - the queues stand without it
+                if pooling.lost(e, conn):
+                    raise
                 pooling.log_failure(log, e, "sampling the OneTrust poller's state failed")
+        return {"queues": queues, "onetrust": onetrust_status, "replication": synchronous}
+
+    def _operational() -> dict:
+        """For a scrape: the sampler's last sample, as it is (no statement, no connection, no wait), with what this
+        process knows of itself read now: the webhook scheduler, the ledgers not ready, the preparation queue."""
+        sampler = getattr(app.state, "metrics_sampler", None)
+        value, age = sampler.latest() if sampler is not None else (None, None)
+        overdue = sampler.overdue() if sampler is not None else None
         scheduler = getattr(app.state, "webhooks", None)
-        value = {"queues": queues, "webhooks": scheduler.describe() if scheduler is not None else None,
-                 "onetrust": onetrust_status, "not_ready": not_ready(), "queued": queue.queued(),
-                 "replication": synchronous}
-        with operational_lock:
-            operational_cache.update(at=now, value=value)
-        return value
+        return {"queues": (value or {}).get("queues") or {}, "onetrust": (value or {}).get("onetrust"),
+                "replication": (value or {}).get("replication", replication_cache["value"]), "sample_age": age,
+                "sample_overdue": overdue,
+                "webhooks": scheduler.describe() if scheduler is not None else None,
+                "not_ready": not_ready(), "queued": queue.queued()}
+
+    def start_metrics_sampler():
+        """The operational metrics' sampler (GH-4 4a): a thread and one direct connection of its own, held only while
+        the process is scraped; its first sample is taken at once, in the thread, not holding up the start."""
+        from .metrics_sampler import MetricsSampler, peers_dir
+
+        def connect():
+            conn = pooling.connect(direct_dsn, autocommit=True, row_factory=dict_row,
+                                   application_name="receiptdb-metrics-sampler")
+            pooling.apply_session_timeouts(conn, timeouts)  # a session of its own, even behind a transaction pooler
+            return conn
+        # Its peers: the other workers behind this `receipt serve` address, whose lag each scrape reports too
+        sampler = MetricsSampler(_take_operational, connect, failed=_metrics.METRICS_SAMPLE_FAILURES.inc,
+                                 peers=peers_dir())
+        sampler.start()
+        return sampler
 
     @app.get("/health", responses=R.ok(R.HealthOut))
     def health() -> dict:
@@ -2524,17 +2977,25 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
         The body also reports the default schema's search index (`ann_index`: `state`, `needed`, and `building`
         while a build or a rebuild runs); a missing index never makes a replica unready, since search still works,
         only slower."""
+        # No read waits past ledger.STATUS_LOCK_WAIT for a lock: a locked index or table makes the index's `state`
+        # `unknown`, and a migration holding `schema_versions` serves the version this process last read (none read
+        # yet: 503), so a lock never takes a replica out; an unreachable database still does
         def probe():
-            with request.app.state.pool.connection(timeout=2) as conn, pooling.scoped(conn, schema, transactional, schema, timeouts):
+            with request.app.state.pool.connection(timeout=2) as conn, \
+                    pooling.socket_deadline(conn, READY_DEADLINE), \
+                    pooling.scoped(conn, schema, transactional, schema, timeouts):
                 if conn.execute("SELECT pg_is_in_recovery() OR current_setting('transaction_read_only')::bool AS read_only"
                                 ).fetchone()["read_only"]:
                     raise ReadOnlyDatabase()
-                return Ledger(conn, schema).ann_index_state(), migrate.recorded(conn, "core")
+                led = Ledger(conn, schema)
+                return led.lock_bounded(lambda: (
+                    led.ann_index_state(bounded=True),
+                    _schema_version(request, led, lambda: migrate.recorded(conn, "core"), "ready")))
         try:
             try:
                 ann, recorded = probe()
             except psycopg.OperationalError as e:  # one stale connection (M5-39) doesn't take the replica out: retry once
-                if not pooling.gone(e):  # gone, or shut down
+                if not pooling.gone(e) or isinstance(e, pooling.DatabaseUnanswered):  # gone, or shut down; not unanswered
                     raise
                 ann, recorded = probe()
         except ReadOnlyDatabase:
@@ -2610,53 +3071,99 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     @app.get("/v1/status", responses=R.ok(R.StatusOut), **v1)
-    def status(request: Request, led: Ledger = Depends(ledger, scope="function")) -> dict:
+    def status(request: Request, led: Ledger = Depends(status_ledger, scope="function")) -> dict:
+        # Every read below that a lock can hold (a TRUNCATE of vectors, an index dropped or rebuilt, a migration's
+        # ALTER) is `led.bounded`: one pass with none waiting past ledger.STATUS_LOCK_WAIT, and only when one is
+        # locked a second with that figure None (`Ledger.lock_bounded`)
+        return led.lock_bounded(lambda: _status(request, led))  # a database that doesn't answer: `status_ledger`
+
+    def _status(request: Request, led: Ledger) -> dict:
         key = getattr(request.state, "key", None)
         database = led.database_versions()
         # Whether a standby confirms commits (M5-10): the deployment's HA, to the deployment's callers only, as its
         # other facts below are; a tenant's key, whatever its scopes, isn't told (GA-8)
         if getattr(key, "tenant", None) is None:
             database["replication"] = replication.summary(replication.read(led.conn))
-        out = {"version": __version__, "schema_version": migrate.version(led.conn),
+        # The exact counts scan records and vectors (GH-16): counted here while both are small (or with
+        # RECEIPTDB_STATUS_COUNTS_INTERVAL 0); past ledger.COUNT_EXACT_BYTES, the last background count, or until the
+        # first is in the planner's estimates (`counts`: `pending`)
+        # No read here waits past ledger.STATUS_LOCK_WAIT for a lock (a TRUNCATE of vectors, an index dropped or
+        # rebuilt, a migration's ALTER): each is taken under `Ledger.bounded`, and a locked one is None (`unknown` for
+        # the index's state); the inline count gives way to the last background count or the estimates
+        bounded = led.bounded
+        model = bounded(led.active_model, ledger_module._LOCKED)
+        model_known = model is not ledger_module._LOCKED
+        model = model if model_known else None
+        counter = request.app.state.status_counts
+        how, age, failed, counted = "exact", 0.0, None, None
+        size = led.count_bytes() if model_known else None
+        if size is not None and (counter.interval <= 0 or size <= ledger_module.COUNT_EXACT_BYTES):
+            counted = bounded(lambda: led.status_counts(model))
+            how = "exact" if counted is not None else "pending"
+        elif counter.interval > 0 and model_known:
+            counted, age, failed = counter.cached(led.schema(), model)
+            how = "cached" if counted is not None else "pending"
+        else:
+            how = "pending"
+        if counted is None:  # the planner's estimates: the vectors table's (every model's), None when unknown
+            estimates = led.row_estimates()
+            ann = led.ann_index_state(model, count=model is not None or not model_known, bounded=True,
+                                      counts={"vectors": estimates.get("vectors"), "approximate": True})
+            records, counted_at, age = {}, None, None
+        else:
+            ann = led.ann_index_state(model, count=model is not None, counts=counted["index"], bounded=True)
+            records, counted_at = counted["records"], counted["counted_at"]
+        out = {"version": __version__, "schema_version": _schema_version(request, led, lambda: migrate.version(led.conn)),
                "database": database,
-               "records": {st: dict(kinds) for st, kinds in led.stats().items()},
-               "active_embedding_model": led.active_model(),
-               "ann_index": led.ann_index_state(count=True),
-               "queues": led.operational_stats()}
+               "records": records,
+               "counts": how, "counted_at": counted_at, "counts_age_s": None if age is None else round(age, 1),
+               "active_embedding_model": model,
+               "ann_index": ann,
+               "queues": led.operational_stats(bounded=True)}
+        out["ann_index"].update(request.app.state.index_background(  # this process's queue and backoff (GH-14)
+            _request_schema(request), out["ann_index"], deployment=getattr(key, "tenant", None) is None))
+        if counted is None:
+            out["records_estimate"] = estimates.get("records")  # all records, every status and kind; None: unknown
+        if failed is not None:  # the last background count failed (the counts above are older, or pending)
+            out["counts_error"] = failed if getattr(key, "tenant", None) is None else {"at": failed["at"]}  # GA-8
         if getattr(getattr(request.state, "key", None), "tenant", None) is None:  # the deployment's callers only
             from . import pinning
             out["process"] = pinning.status()  # the worker that answered: its CPUs, or why it isn't pinned (M5-41)
         rc = request.app.state.recheck
         if rc is not None and out["queues"].get("connectors") is not None:  # each connector's live recheck (ADR-0031)
-            rc.describe(led, out["queues"]["connectors"])
-        endpoint = _webhook_target(request, led)
+            bounded(lambda: rc.describe(led, out["queues"]["connectors"]))
+        endpoint = bounded(lambda: _webhook_target(request, led))
         if endpoint is not None:  # the caller's endpoint, from its state row: the same from every replica
             from .webhooks import status as webhook_status
             scheduler = request.app.state.webhooks
-            out["webhooks"] = {**webhook_status(led, endpoint), "running": scheduler is not None and scheduler.alive}
+            st = bounded(lambda: webhook_status(led, endpoint))  # None: its rows locked
+            out["webhooks"] = None if st is None else {**st, "running": scheduler is not None and scheduler.alive}
         if siem_sinks and getattr(getattr(request.state, "key", None), "tenant", None) is None:
             from . import siem  # the deployment's sinks, to the deployment's callers only: a tenant sees its backlog in queues
             scheduler = request.app.state.webhooks
-            out["siem"] = {name: {**st, "running": scheduler is not None and scheduler.alive}
-                           for name, st in siem.status(led, siem_sinks, config.get("RECEIPTDB_SIEM_OPS") or None).items()}
+            sinks = bounded(lambda: siem.status(led, siem_sinks, config.get("RECEIPTDB_SIEM_OPS") or None))
+            out["siem"] = None if sinks is None else {name: {**st, "running": scheduler is not None and scheduler.alive}
+                                                      for name, st in sinks.items()}
         if span_sinks and getattr(getattr(request.state, "key", None), "tenant", None) is None:
             from . import answer_spans  # the deployment's, about the default schema: to its callers only
             scheduler = request.app.state.webhooks
-            out["answer_spans"] = {name: {**st, "running": scheduler is not None and scheduler.alive}
-                                   for name, st in answer_spans.status(led, span_sinks).items()}
+            sinks = bounded(lambda: answer_spans.status(led, span_sinks))
+            out["answer_spans"] = None if sinks is None else {
+                name: {**st, "running": scheduler is not None and scheduler.alive} for name, st in sinks.items()}
         if lineage_sink is not None and getattr(getattr(request.state, "key", None), "tenant", None) is None:
             from . import openlineage  # the deployment's, about the default schema: to its callers only
             scheduler = request.app.state.webhooks
-            out["openlineage"] = {**openlineage.status(led, lineage_sink),
-                                  "running": scheduler is not None and scheduler.alive}
+            st = bounded(lambda: openlineage.status(led, lineage_sink))
+            out["openlineage"] = None if st is None else {**st, "running": scheduler is not None and scheduler.alive}
         if getattr(getattr(request.state, "key", None), "tenant", None) is None:  # the deployment's callers (AY-17)
             out["tenants_not_ready"] = not_ready()  # this replica's: preparation failed, a retry waits
         poller = request.app.state.onetrust
         if poller is not None and getattr(getattr(request.state, "key", None), "tenant", None) is None:
             from . import onetrust as ot  # the deployment's poller, recorded by whichever replica ran the pass (AY-6)
-            out["onetrust"] = {**ot.status(led.conn, poller.interval), "running": poller.thread.is_alive()}
+            st = bounded(lambda: ot.status(led.conn, poller.interval))
+            out["onetrust"] = None if st is None else {**st, "running": poller.thread.is_alive()}
         if getattr(getattr(request.state, "key", None), "tenant", None) is None:  # the database's, to its callers (M5-49)
-            out["cascades"] = led.cascade_slots()
+            out["cascades"] = bounded(led.cascade_slots)
         describe = request.app.state.license_status
         if describe is not None:
             out["license"] = describe()
@@ -3094,6 +3601,7 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
             led.scanners, led.scan_on_error, led.pii_on_error = scanners, scan_on_error, pii_on_error
             led.cascade_timeout = timeouts.cascade
             led.actor = actor
+            poke_on_status_change(led, ledger_schema)
             if app.state.ledger_setup is not None:
                 app.state.ledger_setup(led)
             yield led
@@ -3837,8 +4345,10 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
         """Build the search index for the caller's ledger, in the background: 202 while it's being built, 200 once
         it's `ready` with no build running and nothing left to clear. To wait for a build, poll `/v1/status` until
         `ann_index` has `state` `ready` with `building` and `leftover` both false, which is when this route answers
-        200 (`building` alone is false for a moment after a 202, until the build it started holds its lock; a build
-        that failed ends with another `state` and `building` false). A rebuild, or the clearing of what an
+        200 (`building` alone is false for a moment after a 202, until the build it started holds its lock, and for
+        as long as `ann_index` says `queued`: the servers build one index at a time in the database, so a build waits
+        its turn behind another ledger's; a build that failed ends with another `state`, `building` false and
+        `last_failure` saying why). A rebuild, or the clearing of what an
         interrupted one left, running elsewhere (`receipt index build`, another replica) is 202 too, with `state`
         `ready` and `building` true: search uses the index meanwhile, and nothing more is started. The build runs
         concurrently with traffic."""
@@ -3852,6 +4362,7 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
         if state["building"]:  # a build holds the lock: another here would only find it so
             return JSONResponse(state, status_code=202)
         if state["state"] == "ready" and not state["leftover"]:  # (a leftover of an interrupted rebuild: the build clears it)
+            request.app.state.index_settled(_request_schema(request))  # built elsewhere: no failure left to report
             return JSONResponse(state)
         request.app.state.build_ann_index(_request_schema(request), state["model"], body.dim)
         # As the status reads once the build holds its lock: building (the state too, with no ready index), and a
@@ -3966,6 +4477,7 @@ def _mount_mcp(app: FastAPI, embedder, authenticate, schema: str, scanners, tran
                 led.actor = app.state.actor(request, led)
                 led.write_guard = getattr(request.state, "write_guard", None)
                 led.setup_wait = WATERMARK_CHECK_WAIT  # as a request's ledger (FY-1)
+                app.state.poke_on_status_change(led, tenant_schema)
                 if app.state.ledger_setup is not None:
                     app.state.ledger_setup(led)
                 yield Caller(led, principals, getattr(key, "user", None) or env_user, destination,

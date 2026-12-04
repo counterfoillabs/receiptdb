@@ -11,9 +11,31 @@ From the benchmarks in [benchmarks.md](../benchmarks.md): 8-vCPU servers with Po
 - **API processes:** run one per vCPU (hardware thread), never more: on a 32-vCPU server 32 processes served 13,233 searches/s against 8,314 at 16 in one run, and 40 served 5–6% less ([benchmarks.md](../benchmarks.md), "Throughput on 32 vCPUs"). Start them with `receipt serve --workers N` (or `RECEIPTDB_WORKERS=N` for the images), or one per container with replicas. `receipt serve` pins each worker to its own core of the CPUs it was given (`RECEIPTDB_PIN_CORES`, 1 by default; shared round-robin when workers outnumber cores) (`RECEIPTDB_PIN_WORKERS`): on a large VM a thread hand-off across all its cores costs far more than within a few. It leaves a one-core set alone, and a container under a CPU quota with no cpuset (a shared host, where every replica would start at CPU 0); `receipt config check` prints what it would pin, and `/v1/status` says what the worker that answered got. Turn it off for several servers or other busy processes on one host without cpusets, or where you set affinity yourself. A bare `uvicorn --factory receiptdb.server:create_app --workers N` runs the same app without pinning. On an 8-vCPU API server, 8 processes served 2,302 filtered searches/s on default Postgres and 2,051 tuned, at a 28 ms median tuned, and 1,130–1,240 one-chunk writes/s ([benchmarks.md](../benchmarks.md), the two-machine re-measure of 2026-10-31). The API uses about 2.6 to 3.6 ms of CPU per search request on an 8-vCPU server with the search switches off. On 32 vCPUs with them on (their default), a search took 2.3 ms of API CPU and 0.95 ms of database CPU at 13,605 searches/s: for vector search the database host needs about 40% of the API's cores ([benchmarks.md](../benchmarks.md), "Throughput on 32 vCPUs").
 - **Connections:** each process holds a pool of `RECEIPTDB_POOL_SIZE` connections (default 10) and serves that many requests at once. Size Postgres `max_connections` for **workers × pool size × replicas**, plus a margin for the CLI, jobs and background builds: two replicas of four workers with the default pool need 80 connections, so `max_connections = 100` at least (the default). **The pool's size:** keep the default of 10 unless you have measured another on your own load. With pinned workers (the default on Linux) a pool of 10 served search best, 462 searches a second for one worker against 446 at a pool of 4, while one-at-a-time writes peaked at 4, about 11% better than at 10 (`bench/results/2026-10-31-4e17626-pool-pinning-grid/`). With pinning off on a 32-vCPU server, a pool of 4 against 10 gave +4% and +12% on search at one and two workers and +19% and +18% on writes (the same folder, the `off-pipeoff` runs). So under a CPU limit with pinning off (a container quota leaves workers unpinned), measure 4 against 10 (`RECEIPTDB_POOL_SIZE`) on your load before choosing. A smaller pool also serves fewer requests at once, so a burst of slow requests reaches `RECEIPTDB_POOL_TIMEOUT`'s 503 sooner. With webhooks configured, each replica
   adds one direct connection for the webhook scheduler and up to `RECEIPTDB_WEBHOOK_WORKERS` (4) for delivery, opened as
-  they first have work. Beyond a few hundred, put a pooler in front ([Connection poolers](postgres.md#connection-poolers): session mode needs no configuration; transaction mode takes `RECEIPTDB_POOLER=transaction`).
+  they first have work, and each process one more for `/metrics`'s sampler: held for two hours after every start,
+  scraped or not, and then while it is scraped, closed once unscraped for four times its longest recent gap between
+  scrapes (two minutes to two hours; [monitoring.md](monitoring.md)). Count one a process in the budget. Beyond a few hundred, put a pooler in front ([Connection poolers](postgres.md#connection-poolers): session mode needs no configuration; transaction mode takes `RECEIPTDB_POOLER=transaction`).
 - **Round trips:** a write is one to a dozen statements (`tests/test_round_trips.py` keeps each endpoint within its budget), so at 0.3 ms per round trip to a database on another machine, a one-chunk write costs about 2 ms of latency and a batch of 50 about 3 ms. Batch through `put_sources` (`/v1/sources/batch`), `derive_many` and `/v1/embeddings` where you can.
 - **Postgres settings:** the defaults work; tuning for the machine (`bench/tuning.md`: shared buffers at about a quarter of RAM, `maintenance_work_mem`, parallel workers, WAL) cut search latency at 1M chunks by 39 to 46% (p50 6.6 → 4.0 ms for a caller who reads everything, 26.1 → 14.1 ms for one who reads 1%: [benchmarks.md](../benchmarks.md#one-million-chunks-access-data-shapes-and-the-provenance-tax)). Keep `fsync` and `synchronous_commit` on. A sustained write-heavy load on the default `max_wal_size` (1GB) checkpoints far more often than `checkpoint_timeout` asks, and Postgres logs that checkpoints are occurring too frequently: raise `max_wal_size` for it (`bench/tuning.md` sets 8GB).
+- **`pg_stat_statements` with tenants (Enterprise):** PostgreSQL's query ID hashes the tables' OIDs, so each tenant's
+  copy of a statement is an entry of its own, and the entries grow with the tenants. When they outgrow
+  `pg_stat_statements.max` (5,000 by default, for the whole database server) the extension deallocates the least used
+  entries, so its statistics undercount and the deallocations cost the workload. Size it to
+  `1.5 × (B + E × (tenants + 1 + tenants removed since the last reset))`: B the server's statements outside the
+  ledgers (the control schema's, the server's own checks, your monitoring's, other databases'), E the entries a ledger
+  takes (the default schema's and each tenant's), 1.5 the headroom, and removed tenants because their entries stay
+  until deallocated or `pg_stat_statements_reset()`. Measure E on your own load: after `pg_stat_statements_reset()` and
+  a representative load across the tenants, `SELECT count(*) FROM pg_stat_statements` divided by the ledgers (tenants
+  + 1) is E with B shared out, an upper bound. Until ReceiptDB publishes a measured figure, the server's warning uses
+  a provisional estimate, B = 1,000 and E = 200. The setting takes a restart, and its cost grows with it: the
+  extension's shared memory and its query-text file, and a monitoring agent that reads the whole view every minute
+  reads every entry and the text file each time (poll less often, or filter by `queryid`). On a managed service it is
+  an instance parameter: check the maximum your provider allows. With tenants, the server's start and
+  `receipt config check` warn when the setting is under the estimate without the headroom, and a tenant's creation
+  does once, when it takes the deployment past it. Where the extension is installed in ReceiptDB's own database, the
+  server counts its deallocation passes as `receiptdb_statements_deallocations_total` (`pg_stat_statements_info.dealloc`
+  since its last reset; each pass drops about 5% of `pg_stat_statements.max`). The count is the whole database
+  server's, read once a minute, and the same in every process, so take the maximum across them, not the sum; alert on
+  it rising, whatever the cause. Without the extension in that database the counter doesn't appear.
 - **If you retract, supersede or quarantine large documents often:** `ALTER TABLE records SET (fillfactor = 50)`.
   A status change can then be written in place, without touching `records`' indexes, for every row of a page,
   so a large cascade does less work. The cost is
@@ -33,30 +55,71 @@ for one who reads 1%: [benchmarks.md](../benchmarks.md#one-million-chunks-access
 Building the index is part of setup:
 
 - **`receipt index build`** builds it for the active model, choosing the parameters from the corpus
-  size (`m=24, ef_construction=256` and `ef_search=400` at 500k vectors and above; `--m`,
+  size (`m=16, ef_construction=128` and `ef_search=100` below 500k vectors, `m=24, ef_construction=256` and
+  `ef_search=400` at 500k and above; `--m`,
   `--ef-construction`, `--ef-search`, `--maintenance-work-mem 2GB` and `--parallel-workers` override them;
   `--ef-search` is the lever for recall: [benchmarks.md](../benchmarks.md#one-million-chunks-access-data-shapes-and-the-provenance-tax)). It's safe
-  to re-run: a ready index is left alone, and a build already running elsewhere is waited for.
+  to re-run: a ready index is left alone, and a build already running elsewhere is waited for, as is another
+  ledger's build (one build at a time in the database, below).
   `--all-tenants` covers this schema and, with Enterprise, every tenant's ledger; `receipt index status` shows the state.
 - **The Helm chart runs it** as a Job at every install and upgrade (`indexJob.enabled`, on by default), which the
   release doesn't wait for, so a long first build never fails `helm upgrade` ([helm.md](helm.md)).
-- **`RECEIPTDB_AUTO_INDEX=on`** makes the server build it by itself, in the background, once a ledger
-  has 5,000 vectors and no index (checked at startup and after searches). The quick-start kit runs this way.
-  It's off by default in production because a build takes time and memory, so operators usually choose when.
+- **The server builds it by itself** (`RECEIPTDB_AUTO_INDEX`, on by default), in the background, once a ledger
+  has 5,000 vectors and no index (checked at startup and after searches; every tenant's ledger). Every ReceiptDB
+  build (the server's, `POST /v1/ann-index`'s, `receipt index build`'s and so the Helm job's, `receipt index
+  prune`'s rebuild and a model cutover's index) runs one at a time in the database, whatever the server processes,
+  replicas and tenants crossing the threshold together: each takes the database's build turn (an advisory lock)
+  first, so the memory they ask of the database at once is one build's (what its graph needs, up to the larger of
+  `RECEIPTDB_INDEX_BUILD_MEMORY_MB` and the server's `maintenance_work_mem`: below). A server's ledgers waiting for
+  the turn read `queued` in `/v1/status`
+  and hold nothing meanwhile (the server asks for the turn every 5 seconds, once for all of them); `receipt index
+  build` says it waits, once a minute, and builds nothing if the index is ready once its turn comes. A build of your
+  own through `create_ann_index` in Python, and any build inside your own transaction (which can't wait without
+  holding up the running one), doesn't take the turn. A server whose builder can't connect
+  (`RECEIPTDB_DIRECT_DSN` wrong, the database away) backs off as a failed build does, and `/v1/status` says so to
+  the deployment's callers (`ann_index.builder_failure`). An automatic build that fails is tried again a minute later at
+  the earliest, then two, four, and so on up to about an hour, until an index is there; the database going away
+  (a failover, a restart) counts no failure, and a failed `POST /v1/ann-index` doesn't lengthen the wait.
+  `/v1/status` shows the failure and the next try (`last_failure`; its `error` text to the deployment's callers
+  only, a tenant's key sees the `sqlstate`). Set `RECEIPTDB_AUTO_INDEX=off` to choose when builds run (the commands
+  below, the Helm job); the server then only warns. On a small database server, or Postgres in a memory-limited
+  container, keep that one build's memory below what it has free either way (below).
 - **`POST /v1/ann-index`** starts a build for the caller's ledger (202 while it runs, or while a rebuild started
   elsewhere runs; poll `/v1/status` until `ann_index` is `ready` with `building` and `leftover` both false) and
   `ledger.create_ann_index(model)` does the same from Python. Both refuse a model with no vectors and a
   dimension other than the model's (409 from the API), so no index is built for a name nobody embedded with.
 
 Builds run `CONCURRENTLY`, outside any request: writes and searches keep working meanwhile. Every
-build gives itself about the memory its graph needs (`maintenance_work_mem`), up to
-`RECEIPTDB_INDEX_BUILD_MEMORY_MB` (2 GB by default; never less than the server's own setting), because
+build gives itself the memory its graph needs (`maintenance_work_mem`: pgvector's own allocation for the vectors the
+index holds, plus 5% and 64 MB), up to
+`RECEIPTDB_INDEX_BUILD_MEMORY_MB` (2 GB by default) or the server's own setting, whichever is larger, and never more
+than the graph needs, because
 in memory it's several times faster: 1M chunks took 6.1 minutes on default Postgres with this setting (2.6 tuned; both at
 the previous `ef_construction=128`, so expect about 45% longer at 256),
 and 20.5 minutes at stock Postgres's 64 MB ([benchmarks.md](../benchmarks.md#one-million-chunks-access-data-shapes-and-the-provenance-tax)). On a small database server, set it below the memory the
-server has free. Parallel builds use shared memory (`/dev/shm` in containers); a build that runs short
-is retried without parallel workers, and the log says so. One build per model runs at a time across
-replicas.
+server has free; with Postgres in a container, its memory limit must hold `shared_buffers` and the build's memory
+together. `receipt index build --dry-run` prints what a build would need and get, and the `/dev/shm` a parallel
+build takes, building nothing (`--probe` also asks the server for that memory for a moment, so it can end a
+database past its memory limit). A build that won't fit is never silent: the log says so before it starts and,
+from pgvector's own notice, when it left memory, and `ann_index.build` in `/v1/status`, `receipt index status` and
+the support bundle record how the index's last build went (`memory_mb` given, `needed_mb`, `cap`: where the bound
+came from, `in_memory`, `spilled_after`, `serial_retry`, `seconds`; null where nobody saw the build end).
+Parallel builds reserve their whole memory as shared memory at the start (`/dev/shm` in containers); a build that
+runs short is retried on one core, the log says how much shared memory it lacked and how to give it, and
+`serial_retry` records it. Memory refused outright (a memory limit) is not retried. One build per model runs at a
+time across replicas.
+
+**Shared memory for parallel builds.** A parallel build takes its whole `maintenance_work_mem` as dynamic shared
+memory before it reads a row, whatever the graph needs, so a `/dev/shm` smaller than the build's memory fails it at
+once and the build runs on one core instead, several times slower. Two fixes: give the database's `/dev/shm` at least
+the build's memory (Docker: `--shm-size`, or `shm_size` in compose; Kubernetes: a memory-backed `emptyDir` mounted
+at `/dev/shm`; the Helm chart deploys no Postgres, so this is the database's own deployment), or set
+`min_dynamic_shared_memory` on the server, which puts a pool for it inside the server's main shared memory (no
+`/dev/shm` to size, and huge pages apply). That pool is permanent, needs a restart, and is shared with every parallel
+query: a build whose memory is more than what is left of it goes to `/dev/shm` whole, so size it with headroom
+(`--dry-run` says it "may cover" a build, not that it does). Either way the memory counts against a container's
+memory limit. Size builds with `RECEIPTDB_INDEX_BUILD_MEMORY_MB` and leave the server's `maintenance_work_mem`
+alone: the server-wide value is what each autovacuum worker may take too.
 
 **Search breadth (`ef_search`).** How many candidates an indexed search keeps (`hnsw.ef_search`): it is
 stored only when you set it (`--ef-search`, kept across rebuilds and prunes); otherwise each search picks it
@@ -90,6 +153,20 @@ index is built. At 1M the larger `ef_construction` is the bigger lever: on the s
 of the true top 10 at `ef_search=400` over three builds, against 0.981–0.984 at 128, for a build of about 205 s
 against 142 s, the same index size (1.2 GB) and about 0.2 ms more a search
 (`bench/results/2026-11-03-ccx53/2026-11-03-f75237d-two-machines-tuned/` and `bench/results/2026-11-04-ccx53-three-machines/2026-11-04-3590ea3-three-machines.3-tuned/`).
+
+**Below 500k vectors, `ef_construction=128`.** The pick is `m=16, ef_construction=128` below 500,000 vectors and
+`m=24, ef_construction=256` from there (pgvector's default, and ReceiptDB's below 500k before 1.0.0, is 64). On a
+corpus whose content falls into well-separated groups, a graph built at 64 misses more of the true neighbours as it
+grows, whatever its `m`, and a wider search doesn't win them back: on a clustered synthetic corpus of 200k vectors,
+recall@10 at `ef_search=100` was 0.78 at 64, 0.89 at 128 and 0.95 at 256. On real embeddings (Wikipedia sentences
+under `bge-small`) 128 recalls as 256 does at 200k vectors and within a point at 500k, and its cost on writes is
+smaller: every vector inserted does less work in the graph, so at 256 batched ingest writes about a third fewer rows a
+second than at 128 (one row a request through the API, about a tenth fewer), and one connection's single-row inserts
+at 200k vectors ran at 274 a second against 180 at 256 (369 at 64); the index's size and memory don't change (three 32-vCPU
+servers, PostgreSQL 17, 2026-12-03 and 2026-12-04). Where the data is clustered or otherwise difficult, and recall
+matters more than ingest, build with `receipt index build --rebuild --ef-construction 256`: an index given
+`--ef-construction` is yours, kept across rebuilds and never read as outgrown. An index built below 500k by a release before 1.0.0 keeps its graph
+(`ef_construction=64`, which `receipt index status` and `/v1/status` show) until `receipt index build --rebuild`.
 An index built below 500k vectors keeps `m=16` as the corpus grows past it, and once it has,
 `receipt index status`, `receipt index build`, `receipt config check` and `/v1/status` say so (`outgrown`, with the
 size it was built at) and name `receipt index build --rebuild`, which picks them again from the corpus's size (about
@@ -102,6 +179,37 @@ rebuilds by itself; `RECEIPTDB_AUTO_INDEX` builds only a missing index. Upgradin
 builds stored their picked breadth as if it were set, so it stays until the next build, which clears it; a
 `--ef-search` you chose then can't be told from the pick, so give it again with the next rebuild (`receipt index
 build --rebuild --ef-search N`), which keeps it from then on.
+
+**Callers who read little (`RECEIPTDB_SEARCH_SELECTIVE_SHARE`, `RECEIPTDB_SEARCH_SELECTIVE_MAX`).** A caller who
+can read fewer than 0.2% of a model's vectors, after their access check, validity windows and filters, is searched
+filter-first: the
+embeddings they can read first, then the exact distance to each, so they get the true nearest k. The threshold is
+`clamp(share × vectors, 5,000, RECEIPTDB_SEARCH_SELECTIVE_MAX)`: never under 5,000 readable embeddings, and never over
+the ceiling (20,000 by default). Anyone else is searched through the index. The vector count is the index's own size
+estimate, as for the breadth above, and the count of what a caller can read stops at the threshold and is kept for up
+to a minute (ten when the caller reads much). No index serves validity windows, so they are checked on each row the
+caller's access matches: a caller whose matching rows are mostly expired is still searched filter-first, exactly, up
+to 250,000 matching rows and as many valid ones as the ceiling allows; past either, through the index. An index scan that still comes back short (a verdict from before a
+revocation) sends that caller's searches for about as many results filter-first for the next minute, if what they can
+read is under the ceiling. Under the ceiling the choice is recall first: a filtered index scan finds
+fewer of the true nearest the less the caller reads, while filter-first is exact and its cost grows with every
+embedding the caller can read, which the ceiling bounds. Raise the share or the ceiling for more exact searches at a
+higher latency for those callers, or set the share `0` for the fixed 5,000.
+
+Through the index, a search whose access or filters leave rows out keeps scanning at the breadth above until enough
+rows pass, in pgvector's relaxed order, and its k results are then put in exact distance order: on a large corpus that
+finds more of the true nearest than a scan in strict order for a caller who reads a small share, for a few milliseconds
+more a search. A caller who reads
+everything is scanned in strict order. The scan stops at pgvector's 20,000 candidates (`hnsw.max_scan_tuples`), with
+`hnsw.scan_mem_multiplier` raised from your `work_mem` so memory doesn't end it first; it holds about 256 bytes a
+candidate, whatever the dimension (about 5 MB), in the database backend while it runs. A scan that comes back short
+is then searched exactly.
+
+**No Memoize in an indexed search (`RECEIPTDB_SEARCH_MEMOIZE`).** An indexed search runs with `enable_memoize`
+off, set only for its own statement: the passage of each hit is read through its primary key in a nested loop. A
+Memoize cache in front of that lookup never hits (each passage is in a result once), and on a large corpus the planner
+sizes it for the rows it expects before the search's limit. Set `RECEIPTDB_SEARCH_MEMOIZE=on` to let the planner
+choose it again.
 
 **The search's settings, cached for a second (`RECEIPTDB_SEARCH_FEWER_MESSAGES`).** With the switch on (the default;
 `off` restores a read on every search), each API process keeps what an indexed search reads before it runs (the active
@@ -169,23 +277,37 @@ them out: once they are at least `RECEIPTDB_INDEX_PRUNE_SHARE` (10%) of a model'
 their vectors retired and rebuilds the index without them, beside the old one, which search keeps using
 until the new one takes over. Below that share it does nothing. Rebuilding beats deleting the entries in
 place, which leaves VACUUM to repair the graph: that takes longer than the rebuild and costs recall, where
-the rebuild keeps recall and leaves the index smaller by the entries it drops. Run it daily or after large retractions; the Helm chart's `jobs` value has an example
+the rebuild keeps recall and leaves the index smaller by the entries it drops. What search reads follows the live data, not the retraction history: a few seconds after a
+status change (at most once every `RECEIPTDB_SEARCH_RETIRE_INTERVAL`, 300 s, a ledger; one ledger at a time a
+process) the server takes retracted, superseded, stale and held passages out of the full-text index keyword and
+hybrid search read (each moves to a second index that only point-in-time search reads; autovacuum then drops its old
+entry), and marks retracted, superseded and held vectors retired when their model has no index, so an exact search
+skips them. Nothing is built: each record is one row update, and a run reads the status changes since the last one,
+not the ledger; a change whose transaction is still open is waited for, and read once it commits. Every
+`RECEIPTDB_SEARCH_RETIRE_FULL_INTERVAL` (a day) a run checks every live passage instead, a safety net. The work runs
+on one direct connection a process (`RECEIPTDB_DIRECT_DSN`), one ledger at a time, paced: at most
+`RECEIPTDB_SEARCH_RETIRE_MAX_ROWS` records a run and a pause (`RECEIPTDB_SEARCH_RETIRE_PAUSE`) after each batch. Set the interval to `0` to turn it
+off; `receipt index prune` does the same before its prune (`--full` checks
+every live passage, for a change a run missed). With an index, the vectors are this command's. Run it daily or after large retractions; the Helm chart's `jobs` value has an example
 CronJob. It marks in short batches, never waits for a running cascade (it takes those records next time)
 and changes no search result. An embedding that becomes active again is back in the index at once; a
 point-in-time search runs exactly instead of through the index. `receipt index status --json` (and
-`/v1/status`) reports `retired`, `to_retire` and `index_bytes`, and `receipt index build --rebuild`
+`/v1/status`, as of its `counted_at` on a large ledger) reports `retired`, `to_retire` and `index_bytes`, and `receipt index build --rebuild`
 replaces an index on demand. The new index takes the old one's name in one step, so a rebuild stopped at any
 point (a Job's deadline, a killed pod) leaves search on the old index or the new one, never without one; what it
 leaves beside it is reported as `leftover` and cleared by the next build.
 
 **What tells you it's missing.** `/v1/status` and `/ready` report `ann_index` (`state`: `none`,
-`missing`, `building`, `invalid` or `ready`, and `needed` once the corpus is big enough for it to
-matter; `invalid` is a build that failed, or one whose client died before it recorded the index PostgreSQL finished,
+`missing`, `building`, `invalid` or `ready`, or `unknown` while a lock on the index or its table keeps its catalog
+from being read within 100 ms, and `needed` once the corpus is big enough for it to matter, null when unknown; `invalid` is a build that failed, or one whose client died before it recorded the index PostgreSQL finished,
 and the next build replaces or takes it up; `leftover` is true when a rebuild that was stopped left an index
 beside the model's, which nothing searches and every vector write maintains: the next `receipt index build` (no
-`--rebuild` needed), `POST /v1/ann-index` or, with `RECEIPTDB_AUTO_INDEX` on, the server itself finishes that
+`--rebuild` needed), `POST /v1/ann-index` or, with `RECEIPTDB_AUTO_INDEX` on (the default), the server itself finishes that
 rebuild or drops what it left; `building` is true while a build holds the model's build lock in this database,
 with `state` still `ready` during a rebuild or the clearing of a leftover, since search keeps using the index
 meanwhile: a client waiting for one to finish polls until `state` is `ready` with `building` and `leftover` both false, not until `ready` alone; for a ready index, `outgrown` once its corpus has passed the size its graph was picked for, with the breadth
-in effect). The server logs a warning at startup for a ledger that needs one, and on any exact search
-slower than 100 ms. A missing index never makes a replica unready: search still works, only slower.
+in effect). `/v1/status` adds this server process's own background build: `queued` while it waits for the
+database's build turn, and `last_failure` (`failures` in a row, `at`, `retry_at`, `sqlstate`, and `error` for the
+deployment's callers) until an index is there, however it was built.
+With `RECEIPTDB_AUTO_INDEX=off` the server logs a warning at startup for a ledger that needs one, and on any exact
+search slower than 100 ms. A missing index never makes a replica unready: search still works, only slower.

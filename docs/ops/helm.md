@@ -79,14 +79,18 @@ The search index Job (`indexJob.enabled`, on by default) runs at each install an
 wait for it: a ledger's first index build can take longer than `helm upgrade`'s timeout, so it is a plain Job, one
 per revision (`<release>-receiptdb-index-<revision>`), kept until `indexJob.ttlSecondsAfterFinished` (a day) after it
 ends, and stopped if it runs longer than `indexJob.activeDeadlineSeconds` (six hours; `0` for no limit), so a Job
-that never finishes isn't kept for ever. Each upgrade's Job has its own name, so a failed or stopped one never
+that never finishes isn't kept for ever. Its build takes the database's build turn like every ReceiptDB build, so it
+queues behind a server's build running at the time ("waiting" in its log, once a minute), and that wait counts
+within the same deadline. Each upgrade's Job has its own name, so a failed or stopped one never
 blocks a later upgrade. The deadline is for a Job that hangs, not a limit to build within: a ledger whose first build
 needs longer (hundreds of millions of vectors) wants a higher one, or `0`, before the install. PostgreSQL finishes a
 build whose Job was stopped (or whose pod was killed or drained); until the next build (the next upgrade's Job, or
 `receipt index build`) takes that index up, `receipt index status` reports it `invalid` and searches run exactly.
 Follow the Job with `kubectl logs job/<its name>`; `receipt index status` (or `GET /v1/status`) says when the index is
 ready, and searches work meanwhile, exactly and slower. Don't pass `--wait-for-jobs` (or Terraform's
-`wait_for_jobs = true`): that waits for the build again.
+`wait_for_jobs = true`): that waits for the build again. The chart deploys no Postgres: a parallel build's shared memory
+(`/dev/shm`, or `min_dynamic_shared_memory`) is the database's own deployment's to size
+([scaling.md](scaling.md#the-search-index), "Shared memory for parallel builds").
 
 **`helm rollback` doesn't go back** once the new release has migrated the schema: there is no downgrade, and going
 back is a restore ([rolling back](upgrading.md#rolling-back)). A rollback still renders the older revision, so its

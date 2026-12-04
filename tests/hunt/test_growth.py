@@ -74,7 +74,7 @@ def test_erasing_a_subject_doesnt_scan_the_whole_event_log(led):
     assert rows_read(plan["Plan"], "events") < 100, f"read {rows_read(plan['Plan'], 'events')} event rows for 3 matches"
 
 
-def test_a_large_ledger_without_an_ann_index_says_so(led):
+def test_a_large_ledger_without_an_ann_index_says_so(led, monkeypatch):
     """H-005. Vector search is an exact scan of every vector until someone calls create_ann_index
     (/v1/ann-index); nothing builds it or says it's missing. The soak (bench/soak.py) never built one,
     so its rising latency (p95 72 -> 913 ms to 1.5M rows) was mostly exact search. Expected: above a
@@ -90,6 +90,7 @@ def test_a_large_ledger_without_an_ann_index_says_so(led):
         ids = led.derive_many([{"kind": "chunk", "payload": f"item {i}", "inputs": [src], "transform": "t@1"}
                                for i in range(start, start + 1000)])
         led.embed_many(ids, emb)
+    monkeypatch.setenv("RECEIPTDB_AUTO_INDEX", "off")  # the warning's case: on by default (GH-14), the server builds it
     with TestClient(server.create_app(schema="receipt_test_hunt_growth", api_key="k")) as api:
         body = api.get("/v1/status", headers={"Authorization": "Bearer k"}).json()
     assert "ann" in json.dumps(body).lower(), f"/v1/status says nothing about the missing index: {body}"
@@ -159,4 +160,4 @@ def test_a_selective_filter_outside_the_access_check_is_searched_filter_first(le
         led.conn.execute = execute
     assert len(hits) == 5 and all(h.meta["bucket"] == "rare" for h in hits)
     assert not any("hnsw.iterative_scan" in q for q in statements), "took the index path for a selective filter"
-    assert any("WITH readable AS MATERIALIZED" in q for q in statements)
+    assert any("readable AS MATERIALIZED" in q for q in statements)

@@ -129,10 +129,11 @@ def _operation(query) -> str:
 
 def traced_cursor_class(base=None):
     """A psycopg cursor whose execute, executemany and copy run in client spans (`cursor_factory`). Over `base` (the
-    transaction pooler's guard, M6-34) the span is outermost, so it holds the guard's round trip, not only the queueing."""
-    import psycopg
+    transaction pooler's guard, M6-34; else the cursor that sends a statement again after a stale plan, GK-1) the span
+    is outermost, so it holds the guard's round trip, not only the queueing."""
+    from . import pooling
 
-    class TracedCursor(base or psycopg.Cursor):
+    class TracedCursor(base or pooling.replan_cursor_class()):
         def _text(self, query) -> str | None:
             if not _STATEMENTS:
                 return None

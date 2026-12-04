@@ -24,6 +24,13 @@ one: the pool is what runs out when commits wait), three things, and logs what a
   reads 0 (1 when they match; -1 when not checked: no direct DSN of its own, or the pool busy). The server's start
   refuses a mismatch outright (`compare_at_start`).
 
+- **`pg_stat_statements`' deallocations** (GH-6). Where the extension is installed in this database, once every
+  STATEMENTS_SECONDS: `pg_stat_statements_info.dealloc`, the server's deallocation passes since the extension's last
+  reset (each drops about 5% of `pg_stat_statements.max`), as the counter `receiptdb_statements_deallocations_total`
+  (absent without the extension). Rising, `pg_stat_statements.max` is too small (`statements`: each tenant's copy of
+  a statement is an entry of its own). A setting with no library behind it (a placeholder) is found at the first read
+  and not read again.
+
 Every read failing is logged at most every REPEAT_SECONDS and never stops the thread; the API never waits for it.
 """
 
@@ -34,7 +41,9 @@ import threading
 import time
 from collections.abc import Callable
 
-from . import pooling, replication
+import psycopg
+
+from . import pooling, replication, statements
 from .ledger import ReceiptError
 
 log = logging.getLogger("receiptdb.database")
@@ -43,6 +52,7 @@ DATABASE_CHECK_SECONDS = 15.0   # between the watch's reads
 SYNC_WAIT_WARN = 10.0           # a commit waiting this long for a synchronous standby is logged
 REPEAT_SECONDS = 60.0           # an error that lasts is logged again this often
 DEGRADED_REPEAT_SECONDS = 600.0  # replication warnings that last are logged again this often
+STATEMENTS_SECONDS = 60.0       # between reads of pg_stat_statements' deallocations
 
 # This database's sessions whose commit has waited SYNC_WAIT_WARN seconds or more for a synchronous standby (every
 # synchronous commit waits a moment: only a long wait says none confirms), and the oldest wait in seconds (from
@@ -107,6 +117,10 @@ class DatabaseWatch:
         self._was_synchronous = False
         self._waiting = False
         self._direct_bad = False
+        self._statements_schema: str | None = None  # the extension's, once found
+        self._statements_at: float | None = None
+        self._deallocations: int | None = None
+        self._statements_unloaded = False  # the setting without its library: never read again
 
     # ------------------------------------------------------------------ the reads
 
@@ -150,6 +164,7 @@ class DatabaseWatch:
             waits = self._row(conn.execute(SYNC_WAITS, (SYNC_WAIT_WARN,)).fetchone(), ("waiting", "oldest"))
             state["waiting"], state["oldest_wait"] = int(waits["waiting"]), float(waits["oldest"])
             self._forget("read")
+            self._statements(conn)
         except Exception as e:  # noqa: BLE001 - never a reason to stop watching
             self._close()
             if self._due("read", REPEAT_SECONDS):
@@ -161,12 +176,33 @@ class DatabaseWatch:
             self._sync_waits(state["waiting"], state["oldest_wait"])
         if self.pooled_incarnation is not None:
             state["direct"] = self._direct(state)
+        state["statements_deallocations"] = self._deallocations
         self.state = state
         try:
             self.observe(state)
         except Exception:  # noqa: BLE001 - a gauge never stops the watch
             log.exception("recording the database watch's reading failed")
         return state
+
+    def _statements(self, conn) -> None:
+        """`pg_stat_statements`' deallocation passes, when due: one statement a minute once the extension is found (one
+        more while it isn't); None without it or when the read fails (said at debug). A setting whose library isn't
+        loaded (a placeholder in the configuration) is said once and not read again."""
+        now = self.clock()
+        if self._statements_unloaded or (self._statements_at is not None
+                                         and now - self._statements_at < STATEMENTS_SECONDS):
+            return
+        self._statements_at = now
+        try:
+            self._statements_schema, self._deallocations = statements.deallocations(conn, self._statements_schema)
+        except psycopg.errors.ObjectNotInPrerequisiteState as e:
+            self._statements_schema, self._deallocations, self._statements_unloaded = None, None, True
+            log.info("pg_stat_statements is installed and its setting is there, but its library isn't loaded "
+                     "(shared_preload_libraries): its deallocations aren't read until this process starts again: %s",
+                     _first_line(e))
+        except Exception as e:  # noqa: BLE001 - a counter never stops the watch
+            self._statements_schema, self._deallocations = None, None
+            log.debug("the database watch couldn't read pg_stat_statements' deallocations: %s", _first_line(e))
 
     def _replication(self, seen: dict, synchronous: int) -> None:
         warnings = tuple(replication.assess(seen))

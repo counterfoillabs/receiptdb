@@ -117,7 +117,7 @@ class HealthOut(Out):
 class ReadyOut(Out):
     ok: bool
     schema_version: int
-    ann_index: dict[str, Any] = Field(..., description="The default schema's search index: state, needed and building (a build or a rebuild under way); when ready, its parameters, the search breadth in effect and `outgrown` (the corpus has outgrown the graph: `receipt index build --rebuild`)")
+    ann_index: dict[str, Any] = Field(..., description="The default schema's search index: state, needed and building (a build or a rebuild under way); when ready, its parameters, the search breadth in effect, `outgrown` (the corpus has outgrown the graph: `receipt index build --rebuild`) and `build` (how its build went: `memory_mb` given and `needed_mb`, `cap`, `in_memory` and `spilled_after` from pgvector's notice, `serial_retry` on one core after a short /dev/shm, `seconds`; null where nobody saw the build end)")
 
 
 class WhoamiOut(Out):
@@ -134,10 +134,15 @@ class StatusOut(Out):
     version: str
     schema_version: int
     database: dict[str, Any]
-    ann_index: dict[str, Any]
+    ann_index: dict[str, Any] = Field(..., description="The caller's search index, as `/ready` reports the default schema's, and with a model its exact `vectors`, `retired` and `to_retire`, as of `counted_at`; while `counts` is `pending`, `vectors` is the planner's estimate of the whole vectors table (every model's; null when unknown), `retired` and `to_retire` are absent, and `approximate` is true; and this server process's background build: `queued` while it waits for the database's build turn, `last_failure` (`failures` in a row, `at`, `retry_at`: when an automatic build is tried again, `sqlstate`, and the `error` text for the deployment's callers only) until an index is there; `builder_failure` (to the deployment's callers) while the process's builder can't connect")
     active_embedding_model: str | None
     queues: dict[str, Any]
-    records: dict[str, Any] = Field(..., description="Records by status and kind")
+    records: dict[str, Any] = Field(..., description="Records by status and kind, exact as of `counted_at`; empty while `counts` is `pending`")
+    counts: str = Field("exact", description="How `records` and the index's counts were taken: `exact` (counted by this call: records and vectors are at most 16 MB, or RECEIPTDB_STATUS_COUNTS_INTERVAL is 0), `cached` (a background count's, at most RECEIPTDB_STATUS_COUNTS_INTERVAL old when this call started the next) or `pending` (a large ledger's first count is under way: `records_estimate` and the index's `vectors` are the planner's estimates)")
+    counted_at: str | None = Field(None, description="When the counts were taken (the database's clock); null while `counts` is `pending`")
+    counts_age_s: float | None = Field(None, description="The counts' age in seconds when this call answered; null while `counts` is `pending`")
+    records_estimate: int | None = Field(None, description="With `counts` `pending` only: every record, as the planner estimates them (null when it can't yet)")
+    counts_error: dict[str, Any] | None = Field(None, description="The last background count failed (`at`, by the server process's clock in UTC; to the deployment's callers, `error` too): the counts are older, or still pending; the next poll a minute later queues it again")
     license: dict[str, Any] | None = None
     webhooks: dict[str, Any] | None = None
     siem: dict[str, Any] | None = None

@@ -42,6 +42,10 @@ here is the one with no setting set.
   found no large-cascade slot (`--no-wait`, or none within `RECEIPTDB_CASCADE_TIMEOUT`, 600 s unset, while
   it waited for one), or an erasure by subject (`erase`, `hold release`, `retention`'s completions) whose
   separate key store (`RECEIPTDB_KEYSTORE_DSN`, Enterprise) didn't answer within 5 s: nothing changed, retry;
+  `4` `index prune` took part of what is no longer active out of what search reads and left the rest to
+  another run holding a ledger (the server's worker), after waiting 600 s for it: work is left, whether or not
+  this run took any out (0 included); it says how much is left, and goes on with the indexes and the other
+  schemas;
   `130` interrupted.
 - **Errors**: one line on stderr, `receipt: error: <what went wrong>` (`receipt-ee: error: ...`), and no
   traceback; a traceback is a bug.
@@ -535,7 +539,7 @@ The search index (HNSW) of the active embedding model: part of setup, since with
 
 Build it if it's missing; writes and searches keep working meanwhile. Waits for a build already running elsewhere. Safe to re-run.
 
-    receipt index build [-h] [--model MODEL] [--dim DIM] [--m M] [--ef-construction EF_CONSTRUCTION] [--ef-search EF_SEARCH] [--maintenance-work-mem SIZE] [--parallel-workers PARALLEL_WORKERS] [--rebuild] [--json] [--all-tenants]
+    receipt index build [-h] [--model MODEL] [--dim DIM] [--m M] [--ef-construction EF_CONSTRUCTION] [--ef-search EF_SEARCH] [--maintenance-work-mem SIZE] [--parallel-workers PARALLEL_WORKERS] [--rebuild] [--dry-run] [--probe] [--json] [--all-tenants]
 
 | Argument | Default | Meaning |
 |---|---|---|
@@ -547,6 +551,8 @@ Build it if it's missing; writes and searches keep working meanwhile. Waits for 
 | `--maintenance-work-mem SIZE` |  | Postgres maintenance_work_mem for the build, e.g. 2GB: large builds are much faster when the whole graph fits in memory |
 | `--parallel-workers PARALLEL_WORKERS` |  | Postgres max_parallel_maintenance_workers for the build |
 | `--rebuild` |  | replace a ready index with a new build (built beside it, so search keeps its index meanwhile); `receipt index prune` does this by itself when it's worth it |
+| `--dry-run` |  | build nothing: print the plan (vectors, m and ef_construction, the memory the graph needs and the memory it would get, and where from, the share built in memory, the /dev/shm a parallel build takes), from arithmetic and pg_settings only |
+| `--probe` |  | with --dry-run: also ask the server for that memory with a ten-row parallel build, rolled back, and say whether it was granted. It really takes the memory for a moment: past the database's memory limit (a container's) that can end the database, so ask only knowing that |
 | `--json` |  | one JSON object per schema, for scripts |
 | `--all-tenants` |  | this schema and every ReceiptDB Enterprise tenant's (the Helm job uses this) |
 
@@ -564,14 +570,15 @@ Whether the index exists, is being built (or rebuilt: ready, with a build runnin
 
 ### `receipt index prune`
 
-Once retracted and superseded embeddings are a share of the index's entries (RECEIPTDB_INDEX_PRUNE_SHARE), take their vectors out and rebuild it beside the old one. The vectors stay stored, for point-in-time replay and restores. Safe to run any time, e.g. daily.
+Once retracted and superseded embeddings are a share of the index's entries (RECEIPTDB_INDEX_PRUNE_SHARE), take their vectors out and rebuild it beside the old one; first, take retracted, superseded, stale and held passages out of the full-text index search reads (and such vectors, for a model with no index), as the server does in the background. The vectors and passages stay stored, for point-in-time replay and restores. Safe to run any time, e.g. daily.
 
-    receipt index prune [-h] [--model MODEL] [--min-share MIN_SHARE] [--json] [--all-tenants]
+    receipt index prune [-h] [--model MODEL] [--min-share MIN_SHARE] [--full] [--json] [--all-tenants]
 
 | Argument | Default | Meaning |
 |---|---|---|
 | `--model MODEL` |  | an embedding model (default: every model) |
 | `--min-share MIN_SHARE` |  | the share that triggers it (default: $RECEIPTDB_INDEX_PRUNE_SHARE or 0.1); 0 prunes whenever there's anything to prune |
+| `--full` |  | check every live passage for one to take out of the full-text index, not only the status changes since the last run |
 | `--json` |  | one JSON object per schema, for scripts |
 | `--all-tenants` |  | this schema and every ReceiptDB Enterprise tenant's (the Helm job uses this) |
 

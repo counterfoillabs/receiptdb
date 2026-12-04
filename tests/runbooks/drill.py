@@ -27,6 +27,10 @@ ELIDED = "…"
 WRITE = os.environ.get("RECEIPTDB_DRILL_WRITE") == "1"
 
 _TS = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?")
+# A hold's or retention requirement's ID (`hold_`/`ret_` and 16 random hex digits, ledger.py) whatever its digits: one
+# of all decimal digits read as a number to `_ID` and became `hold_<n>` against the page's `hold_<id>` (1 in about 1,850
+# holds, (10/16)^16: test_legal_holds on CI, 2026-12-04), and one of all letters stayed itself.
+_PREFIXED_ID = re.compile(r"\b(hold|ret)_[0-9a-f]{16}\b")
 _ID = re.compile(r"(?<![0-9a-f])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{10,}(?![0-9a-f])")
 _D = re.compile(r"\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|d|seconds?|minutes?|hours?|days?)\b")
 _N = re.compile(r"\d+(?:\.\d+)?")
@@ -43,6 +47,7 @@ def normalise(text: str) -> str:
     kept: list[str] = []
     text = _LITERAL.sub(lambda m: kept.append(m.group()) or f"\x00{'x' * len(kept)}\x00", text)
     text = _TS.sub("<ts>", text)
+    text = _PREFIXED_ID.sub(r"\1_<id>", text)
     text = _ID.sub("<id>", text)
     text = _D.sub("<d>", text)
     text = _N.sub("<n>", text)

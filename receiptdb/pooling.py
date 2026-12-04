@@ -25,6 +25,7 @@ import logging
 import random
 import threading
 import time
+import weakref
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -143,6 +144,9 @@ def log_failure(log: logging.Logger, e: BaseException, message: str, *args) -> b
 # The server pool's checkout check (M5-37's companion, M5-39): a connection returned less than this many seconds ago
 # isn't pinged, unless its socket has something to read. A constant, which the tests patch.
 POOL_CHECK_IDLE = 1.0
+# The longest a checkout's ping waits for its answer (`check_idle`): behind PgBouncer with its PostgreSQL down, the
+# pooler holds a statement until its query_wait_timeout (120 s by default) and drops a cancel for a waiting client.
+POOL_CHECK_DEADLINE = 2.0
 
 
 def stamp_return(conn) -> None:
@@ -162,7 +166,89 @@ def check_idle(conn) -> None:
     from psycopg_pool import ConnectionPool
     returned = getattr(conn, "_receiptdb_returned", None)
     if returned is None or time.monotonic() - returned >= POOL_CHECK_IDLE or _readable(conn.fileno()):
-        ConnectionPool.check_connection(conn)
+        with socket_deadline(conn, POOL_CHECK_DEADLINE):  # unanswered: discarded as any failed check is
+            ConnectionPool.check_connection(conn)
+
+
+class Unanswered(Exception):
+    """Raised by `socket_deadline` (as an OperationalError, below) when the database didn't answer in time."""
+
+
+class Deadline:
+    """A client-side ceiling, started now, on the database work of the connections `attach`ed to it: past `seconds`
+    each one's socket is shut down, so a statement waiting on it fails at once (an OperationalError: the connection is
+    broken, and a pool discards it). For what nothing on the server bounds: PgBouncer up with its PostgreSQL down holds
+    a statement for its query_wait_timeout and drops a cancel for a client still waiting for a server; libpq has no
+    read timeout. Each socket is duplicated when attached, and only the duplicate is touched from the timer's thread,
+    never libpq's state; `close` (always) stops the timer and lets the duplicates go."""
+
+    def __init__(self, seconds: float):
+        self.seconds = seconds
+        self.fired = threading.Event()
+        self._lock = threading.Lock()
+        self._socks: list = []
+        self._timer = threading.Timer(seconds, self._fire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def attach(self, conn) -> None:
+        import os
+        import socket
+        try:
+            dup = socket.socket(fileno=os.dup(conn.fileno()))
+        except Exception:  # noqa: BLE001 - a connection closed already: nothing to bound
+            return
+        with self._lock:
+            self._socks.append(dup)
+            if self.fired.is_set():  # attached after the deadline passed: no wait for it at all
+                self._shut(dup)
+
+    @staticmethod
+    def _shut(dup) -> None:
+        import socket
+        try:
+            dup.shutdown(socket.SHUT_RDWR)  # the shared socket: the waiting read sees EOF
+        except OSError:
+            pass
+
+    def _fire(self) -> None:
+        with self._lock:
+            self.fired.set()
+            for dup in self._socks:
+                self._shut(dup)
+
+    def close(self) -> None:
+        self._timer.cancel()
+        with self._lock:
+            socks, self._socks = self._socks, []
+        for dup in socks:
+            dup.close()
+
+    def unanswered(self, e: BaseException) -> BaseException:
+        """`e` as DatabaseUnanswered when the deadline passed (the error is what shutting the socket caused)."""
+        if self.fired.is_set():
+            err = DatabaseUnanswered(f"the database didn't answer within {self.seconds:g} s")
+            err.__cause__ = e
+            return err
+        return e
+
+
+@contextmanager
+def socket_deadline(conn, seconds: float):
+    """The block's database work on `conn` bounded by a `Deadline` of `seconds`; past it, DatabaseUnanswered."""
+    import psycopg
+
+    deadline = Deadline(seconds)
+    deadline.attach(conn)
+    try:
+        yield deadline
+    except psycopg.Error as e:
+        raised = deadline.unanswered(e)
+        if raised is e:
+            raise
+        raise raised from e
+    finally:
+        deadline.close()
 
 
 def _readable(fd: int) -> bool:
@@ -283,6 +369,7 @@ def connect(dsn: config.Dsn, *, synchronous: bool = False, **kwargs):
 def _connect(conninfo: str, kwargs: dict):
     import psycopg
     from psycopg.conninfo import conninfo_to_dict
+    kwargs = {"cursor_factory": replan_cursor_class(), **kwargs}  # GK-1
     return psycopg.connect(conninfo, **connect_defaults({**conninfo_to_dict(conninfo), **kwargs}), **kwargs)
 
 
@@ -511,12 +598,99 @@ def prepare_failed(conn, exc: BaseException) -> bool:
     return True
 
 
+# GK-1: a statement psycopg has prepared on a connection (any statement from its sixth run on a direct or session-pooled
+# connection) keeps its result type. When a migration adds a column to a table a prepared statement reads with `*`, every
+# later run of it fails with 0A000 "cached plan must not change result type", and psycopg keeps the statement, so it
+# fails on that connection for as long as the connection lives: an old replica in a rolling upgrade answered 500 to most
+# requests. The statements name their columns (`receiptdb.columns`); for anything else, that error (only that one: the
+# other 0A000s are features Postgres doesn't have, and fail again) drops the connection's prepared statements (psycopg's
+# cache now, the server's DEALLOCATE ALL with its next statement), logged once per connection, and a statement that hit
+# it outside a transaction and a pipeline is sent again, once: the error is raised when the statement is bound, before
+# it runs, so a write is as safe to send again as a read. Inside a transaction the error has aborted it and the caller's
+# error stands. psycopg raises every 0A000 as FeatureNotSupported, so this one is told apart by the function that
+# raised it, which `lc_messages` doesn't translate (plancache.c's RevalidateCachedQuery: German servers say "gecachter
+# Plan darf den Ergebnistyp nicht ändern"), and by its English text where a server doesn't report the function.
+STALE_PLAN = "0A000"
+STALE_PLAN_SOURCE = "RevalidateCachedQuery"
+STALE_PLAN_TEXT = "cached plan must not change result type"
+_stale_logged: "weakref.WeakSet" = weakref.WeakSet()
+
+
+def is_stale_plan(exc: BaseException) -> bool:
+    """Whether `exc` is Postgres refusing a prepared statement whose result type changed under it (GK-1)."""
+    if getattr(exc, "_receiptdb_stale_plan", False):
+        return True
+    diag = getattr(exc, "diag", None)
+    state = getattr(diag, "sqlstate", None) or getattr(exc, "sqlstate", None)
+    return state == STALE_PLAN and (getattr(diag, "source_function", None) == STALE_PLAN_SOURCE
+                                    or STALE_PLAN_TEXT in str(exc))
+
+
+def stale_plan(conn, exc: BaseException, retried: bool | None) -> bool:
+    """Whether `exc` is a stale prepared plan (`is_stale_plan`): if so, `conn`'s prepared statements are dropped, and
+    the first one on the connection is logged, saying whether the statement is `retried` (sent again here) or not (the
+    caller's transaction must be). `retried=None` drops and logs nothing: a pipeline's owner decides (the guard,
+    `Ledger._ann_rows`), and calls this again with the same exception."""
+    if not is_stale_plan(exc):
+        return False
+    if not getattr(exc, "_receiptdb_stale_plan", False):
+        exc._receiptdb_stale_plan = True
+        prepared = getattr(conn, "_prepared", None)
+        if prepared is not None:
+            prepared.clear()  # psycopg's cache, and DEALLOCATE ALL queued for the connection's next statement
+    if retried is not None and conn not in _stale_logged:
+        _stale_logged.add(conn)
+        log.warning("a prepared statement's result type changed under it (a migration altered a table it reads): this "
+                    "connection's prepared statements are %s (%s %s)",
+                    "dropped and the statement sent again" if retried
+                    else "cleared; the transaction must be retried", STALE_PLAN, str(exc).strip().splitlines()[0] if str(exc).strip() else STALE_PLAN_TEXT)
+    return True
+
+
+def _idle(conn) -> bool:
+    import psycopg
+    return (conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+            and conn.info.pipeline_status == psycopg.pq.PipelineStatus.OFF)
+
+
+@functools.cache
+def replan_cursor_class():
+    """The cursor of every connection `connect`, `ReconnectingPool` and `Ledger.connect` make (the guard and tracing's
+    cursors sit over it): a statement that meets a stale prepared plan outside a transaction and a pipeline is sent
+    again, once, after the connection's prepared statements are dropped (GK-1, `stale_plan`). In a pipeline the
+    statements are dropped and the pipeline's owner decides."""
+    import psycopg
+
+    class ReplanCursor(psycopg.Cursor):
+        _receiptdb_replan = True
+
+        def execute(self, query, params=None, **kw):
+            idle = _idle(self._conn)
+            pipelined = self._conn.info.pipeline_status != psycopg.pq.PipelineStatus.OFF
+            try:
+                return super().execute(query, params, **kw)
+            except psycopg.Error as exc:
+                retry = idle and _idle(self._conn)
+                if not stale_plan(self._conn, exc, None if pipelined else retry) or not retry:
+                    raise
+            return super().execute(query, params, **kw)
+
+        def executemany(self, query, params_seq, **kw):  # dropped, not sent again: some of the batch may have run
+            try:
+                return super().executemany(query, params_seq, **kw)
+            except psycopg.Error as exc:
+                stale_plan(self._conn, exc, False)
+                raise
+
+    return ReplanCursor
+
+
 def guard_cursor_class(base=None):
     """The guard under RECEIPTDB_POOLER=transaction: `base` (psycopg's Cursor; tracing's sits over the guard,
     `pool_cursor_class`) that sends an armed connection's prelude with every statement. On a connection not armed it
-    is `base`."""
+    is `base` (`replan_cursor_class` unless given)."""
     import psycopg
-    base = base or psycopg.Cursor
+    base = base or replan_cursor_class()
 
     class GuardCursor(base):
         _receiptdb_guard = True
@@ -536,11 +710,12 @@ def guard_cursor_class(base=None):
                 with _marked(self._conn), _pipelined(self._conn):
                     _send_prelude(self._conn, armed_with)
                     super().execute(query, params, **kw)
-            except psycopg.Error as exc:  # the pooler lost a prepare (M6-34 (b)): once more, unprepared
-                # Tested first, nested or not, so prepares go off here too: the error has aborted the caller's
-                # transaction or pipeline, and this connection must not fail the same way again.
+            except psycopg.Error as exc:  # the pooler lost a prepare (M6-34 (b)), or a plan went stale (GK-1): once more, unprepared
+                # Tested first, nested or not, so prepares go off (or are dropped) here too: the error has aborted the
+                # caller's transaction or pipeline, and this connection must not fail the same way again.
                 lost = prepare_failed(self._conn, exc)
-                if nested or not lost:
+                stale = stale_plan(self._conn, exc, retried=not nested)
+                if nested or not (lost or stale):
                     raise
                 with _marked(self._conn), _pipelined(self._conn):
                     _send_prelude(self._conn, armed_with)
@@ -759,6 +934,7 @@ if _ConnectionPool is not None:
             # transaction pooler with RECEIPTDB_POOLER_PREPARED=on; `unique_names` above)
             self._unique_names = unique_names
             kwargs.setdefault("reconnect_failed", _reconnect_failed)
+            kwargs["kwargs"] = {"cursor_factory": replan_cursor_class(), **(kwargs.get("kwargs") or {})}  # GK-1
             super().__init__(*args, **kwargs)
             _install_throttle()
 
@@ -834,3 +1010,15 @@ def _install_throttle() -> None:
     logger = logging.getLogger("psycopg.pool")
     if CONNECT_ERRORS not in logger.filters:
         logger.addFilter(CONNECT_ERRORS)
+
+
+def _unanswered_class():
+    import psycopg
+
+    class DatabaseUnanswered(psycopg.OperationalError, Unanswered):
+        """The database didn't answer within a `socket_deadline`: an OperationalError with no SQLSTATE, so the API's
+        handler answers 503 (unavailable) and a pool discards the connection."""
+    return DatabaseUnanswered
+
+
+DatabaseUnanswered = _unanswered_class()

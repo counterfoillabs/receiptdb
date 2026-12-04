@@ -3,6 +3,7 @@
 import hashlib
 import json
 import threading
+import time
 from datetime import datetime, timezone
 from importlib import resources
 
@@ -32,7 +33,7 @@ def fresh(schema: str = SCHEMA) -> Ledger:
 def test_fresh_database_records_the_schema_version():
     led = fresh()
     led.init_schema()
-    assert migrate.version(led.conn) == migrate.latest_version() == 36  # the 0.4 baseline plus migrations 0002 to 0036
+    assert migrate.version(led.conn) == migrate.latest_version() == 42  # the 0.4 baseline plus migrations 0002 to 0042
     row = led.conn.execute("SELECT applied_by FROM schema_versions WHERE component = 'core'").fetchone()
     assert row["applied_by"] == __version__
 
@@ -388,6 +389,26 @@ def test_a_rewrite_that_locks_its_table_first_waits_for_a_held_row_once(monkeypa
     assert any("holding RowShareLock on records" in r.getMessage() for r in caplog.records)  # the table, not an index
 
 
+def test_a_step_ended_by_a_deadlock_tries_again(monkeypatch, caplog):
+    """GH-12's review (H1): a step PostgreSQL ends to break a deadlock (an index build against a cascade) is rolled back
+    and tried again, as after a lock timeout, rather than failing the upgrade."""
+    led = fresh()
+    led.init_schema()
+    monkeypatch.setattr(migrate.time, "sleep", lambda s: None)
+    tries = []
+
+    def body():
+        tries.append(1)
+        if len(tries) == 1:
+            led.conn.execute("DO $$ BEGIN RAISE EXCEPTION 'deadlock' USING ERRCODE = '40P01'; END $$")
+        return "done"
+
+    with caplog.at_level("WARNING", logger="receiptdb.migrate"):
+        assert migrate._attempt(led.conn, False, "core in test", "a step", body) == "done"
+    assert len(tries) == 2 and any("deadlock" in r.getMessage() for r in caplog.records)
+    led.close()
+
+
 def test_migration_0002_brings_an_older_status_constraint_up_to_date():
     """Databases from before 0.3 have a shorter status list. Migration 0002 rebuilds the constraint once
     (the rewrite scans `records`), and leaves a current one alone."""
@@ -423,7 +444,7 @@ def test_migration_0003_drops_the_audited_indexes_and_the_baseline_leaves_them_d
     led = fresh()
     led.init_schema()
     assert not _indexes(led) & set(DROPPED_IN_0003)          # a fresh database never gets them
-    assert len(_indexes(led)) == 18                          # 17 plus the primary key (0004 swaps two, 0005 and 0035 add one each, 0007 drops one)
+    assert len(_indexes(led)) == 20                          # 19 plus the primary key (0004 swaps two, 0005, 0035 and 0042 add one each, 0007 drops one, 0039 and 0040 split one in two)
     # A 0.3.x-shaped database: the two indexes present, migration 0003 not yet run.
     led.conn.execute("CREATE INDEX records_uri_idx ON records (uri) WHERE uri IS NOT NULL")
     led.conn.execute("CREATE INDEX records_transform_idx ON records (transform)")
@@ -468,7 +489,8 @@ def test_migration_0006_makes_the_gin_indexes_partial():
     led.init_schema()
     defs = {r["indexname"]: r["indexdef"] for r in led.conn.execute(
         "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'records'")}
-    assert "WHERE (fts IS NOT NULL)" in defs["records_fts_present_idx"]
+    # (0039 and 0040 split the keyword index in two, over `search_retired`: test_migrations_0038_to_0041_split_the_keyword_index)
+    assert "WHERE ((fts IS NOT NULL) AND (NOT search_retired))" in defs["records_fts_live_idx"]
     assert "WHERE (subjects <> '{}'::text[])" in defs["records_subjects_present_idx"]
     assert "WHERE (meta <> '{}'::jsonb)" in defs["records_meta_idx"]
     assert not {"records_fts_idx", "records_subjects_idx"} & set(defs)
@@ -1042,7 +1064,7 @@ def test_migration_0032_adds_the_incarnation_marker():
         led.conn.execute("DROP TABLE incarnation")
         led.conn.execute("UPDATE schema_versions SET version = 31, ddl_hash = 'old' WHERE component = 'core'")
         led.init_schema()
-        assert migrate.version(led.conn) == migrate.latest_version() == 36
+        assert migrate.version(led.conn) == migrate.latest_version() == 42
         assert led.conn.execute("SELECT relpersistence AS p FROM pg_class WHERE oid = 'incarnation'::regclass"
                                 ).fetchone()["p"] == "u"
         # Empty after the upgrade: 0033's feed has a marker of its own (`feed_floor`), so nothing claims this one
@@ -1077,7 +1099,7 @@ def test_migration_0033_adds_the_feed_fork_and_an_upgrade_isnt_a_fork():
         led.conn.execute("DELETE FROM settings WHERE key IN ('feed_floor', 'feed_forks')")
         led.conn.execute("UPDATE schema_versions SET version = 32, ddl_hash = 'old' WHERE component = 'core'")
         led.init_schema()
-        assert migrate.version(led.conn) == migrate.latest_version() == 36
+        assert migrate.version(led.conn) == migrate.latest_version() == 42
         assert led.conn.execute("SELECT value FROM settings WHERE key = 'feed_floor'").fetchone()["value"] == "0"
         assert led.conn.execute("SELECT pg_sequence_last_value('feed_floor') AS v").fetchone()["v"] == 0
         assert led.conn.execute("SELECT relpersistence AS p FROM pg_class WHERE oid = 'feed_floor'::regclass"
@@ -1171,6 +1193,71 @@ def test_migration_0036_marks_a_running_ledger_current_and_a_postgres_start_fork
         led.close()
 
 
+def test_migration_0037_keeps_the_feeds_top_and_repairs_a_ledger_archived_empty():
+    """A ledger at 36 whose archive took every event after a fork was recorded: positions restarted at 1, below the
+    fork's `before_seq`, and a cursor the restore lost was served nothing. 0037 raises `feed_top` to the highest
+    position a fork record names (positions continue above it), `receiptdb_feed_after` reads a fork's `before_seq` only
+    while the fork's event is present (the events stamped low are served, nothing rewritten), and a delete keeps the
+    top from then on. A ledger with no fork gets no row. 0037 runs again from its start harmlessly."""
+    led = fresh("receipt_test_migrate_0037")
+    try:
+        led.init_schema()
+        label = {"trust": "verified", "license": "internal"}
+        _, _, ddl36 = next(m for m in migrate.migrations() if m[0] == 36)
+        _, _, ddl33 = next(m for m in migrate.migrations() if m[0] == 33)
+        _, _, ddl = next(m for m in migrate.migrations() if m[0] == 37)
+
+        def back_to_36():
+            led.conn.execute("DROP TRIGGER receiptdb_feed_top ON events")
+            led.conn.execute("DROP TRIGGER receiptdb_feed_top_truncate ON events")
+            led.conn.execute("DROP FUNCTION receiptdb_feed_top()")
+            led.conn.execute("DELETE FROM settings WHERE key = 'feed_top'")
+            with led.conn.transaction():  # 36's stamp and 33's cursor mapping, as those migrations wrote them
+                led.conn.execute(ddl33[ddl33.index("CREATE OR REPLACE FUNCTION receiptdb_feed_after"):
+                                       ddl33.index("-- This ledger's history is current")])
+                led.conn.execute(ddl36[ddl36.index("-- The stamp (0012, 0033)"):])
+            led.conn.execute("UPDATE schema_versions SET version = 36, ddl_hash = 'old' WHERE component = 'core'")
+        back_to_36()
+        for i in range(4):
+            led.put_source(f"old {i}", f"doc://old/{i}", label)
+        led.events(ops=None, limit=1)
+        lost_cursor = led.conn.execute("SELECT max(id) + 5 AS c FROM events").fetchone()["c"]  # read, then lost
+        fork = led.fork_feed(force=True)
+        assert fork["before_seq"] == 4 and fork["lost_from_id"] <= lost_cursor <= fork["floor"]
+        led.conn.execute("UPDATE events SET at = now() - interval '400 days'")
+        from tests.helpers import days_ago
+        assert led.archive_events(days_ago(led, 300), "/dev/null")["events"] == 5  # the fork's event with them
+        led.put_source("after the archive", "doc://after", label)
+        assert led.events(after=lost_cursor, ops=None, limit=100) == []          # the damage, at 36: two events unseen
+        assert [r["feed_seq"] for r in led.conn.execute("SELECT feed_seq FROM events ORDER BY id")] == [1, 2]
+        led.init_schema()
+        assert migrate.version(led.conn) == migrate.latest_version()
+        assert led.conn.execute("SELECT value FROM settings WHERE key = 'feed_top'").fetchone()["value"] == "4"
+        assert [e["op"] for e in led.events(after=lost_cursor, ops=None, limit=100)] == ["archive", "put_source"]
+        led.put_source("after the upgrade", "doc://upgraded", label)
+        assert [e["op"] for e in led.events(after=lost_cursor, ops=None, limit=100)] == ["archive", "put_source", "put_source"]
+        assert [r["feed_seq"] for r in led.conn.execute("SELECT feed_seq FROM events ORDER BY id")] == [1, 2, 5]
+        with led.conn.transaction():
+            led.conn.execute(ddl)  # again from its start
+        assert led.conn.execute("SELECT value FROM settings WHERE key = 'feed_top'").fetchone()["value"] == "4"
+        led.conn.execute("DELETE FROM events")
+        assert led.conn.execute("SELECT value FROM settings WHERE key = 'feed_top'").fetchone()["value"] == "5"
+        with led.conn.transaction():
+            led.conn.execute(ddl)  # never lowers it
+        assert led.conn.execute("SELECT value FROM settings WHERE key = 'feed_top'").fetchone()["value"] == "5"
+    finally:
+        led.close()
+    led = fresh("receipt_test_migrate_0037")  # no fork recorded: nothing to seed
+    try:
+        led.init_schema()
+        led.put_source("one", "doc://one", {"trust": "verified", "license": "internal"})
+        led.conn.execute("UPDATE schema_versions SET version = 36, ddl_hash = 'old' WHERE component = 'core'")
+        led.init_schema()
+        assert led.conn.execute("SELECT 1 FROM settings WHERE key = 'feed_top'").fetchone() is None
+    finally:
+        led.close()
+
+
 def test_migration_0035_indexes_the_records_listing_without_the_plumbing():
     """M7-01 (DL-2): a 34 database gets `records_documents_created_id_idx`, and a newest-first page that leaves chunks,
     parts and embeddings out (`exclude_kind`, the explorer's Records page) reads it, with or without a cursor, rather
@@ -1203,6 +1290,99 @@ def test_migration_0035_indexes_the_records_listing_without_the_plumbing():
     finally:
         led.close()
 
+def test_migrations_0038_to_0041_split_the_keyword_index():
+    """GH-12: a 36 database (rc.1's) with passages, one retracted, gets `search_retired` (all false: nothing is retired
+    until a run), the live and retired keyword indexes and `vectors_live_idx`, and loses `records_fts_present_idx`; a
+    run then retires the retracted passage alone; each migration runs again from its start harmlessly."""
+    led = fresh()
+    try:
+        led.init_schema()
+        src = led.put_source("one two", "doc://a", {"trust": "verified", "license": "internal"})
+        kept, gone = led.derive_many([{"kind": "chunk", "payload": p, "inputs": [src], "transform": "split@1"}
+                                      for p in ("kept passage", "gone passage")])
+        led.retract_ids([gone], "withdrawn")
+        for ddl in ("DROP INDEX records_fts_live_idx", "DROP INDEX records_fts_retired_idx", "DROP INDEX vectors_live_idx",
+                    "DROP TRIGGER records_unretire_passage ON records", "DROP FUNCTION receiptdb_unretire_passage()",
+                    "ALTER TABLE records DROP COLUMN search_retired",                          # as before 0038
+                    "CREATE INDEX records_fts_present_idx ON records USING gin (fts) WHERE fts IS NOT NULL"):
+            led.conn.execute(ddl)
+        led.conn.execute("UPDATE schema_versions SET version = 36, ddl_hash = 'old' WHERE component = 'core'")
+        led.init_schema()
+        assert migrate.version(led.conn) == migrate.latest_version()
+        for v in (38, 39, 40, 41):
+            _, _, ddl = next(m for m in migrate.migrations() if m[0] == v)
+            with led.conn.transaction():
+                led.conn.execute(ddl)  # again from its start
+        defs = {r["indexname"]: r["indexdef"] for r in led.conn.execute(
+            "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema() "
+            "AND tablename IN ('records', 'vectors')")}
+        assert "records_fts_present_idx" not in defs
+        assert "WHERE ((fts IS NOT NULL) AND (NOT search_retired))" in defs["records_fts_live_idx"]
+        assert "WHERE ((fts IS NOT NULL) AND search_retired)" in defs["records_fts_retired_idx"]
+        assert "WHERE (NOT retired)" in defs["vectors_live_idx"]
+        assert led.conn.execute("SELECT count(*) FILTER (WHERE search_retired) AS n FROM records").fetchone()["n"] == 0
+        assert led.retire_for_search()["retired"] == 1
+        assert led.conn.execute("SELECT search_retired FROM records WHERE id = %s", (gone,)).fetchone()["search_retired"]
+        assert led.conn.execute("SELECT search_retired FROM records WHERE id = %s", (kept,)).fetchone()[
+            "search_retired"] is False
+    finally:
+        led.close()
+
+
+def test_migrations_0039_to_0041_run_beside_live_writes():
+    """GH-12's review (H1): 0039's builds and 0040's drop against a writer retracting and deriving meanwhile, the
+    shape that deadlocked when the drop was a lock upgrade inside 0039. The upgrade completes and the writer never
+    fails: each migration's first lock is its only one on its table."""
+    led = fresh()
+    try:
+        led.init_schema()
+        src = led.put_source("doc", "doc://load", {"trust": "verified", "license": "internal"})
+        led.derive_many([{"kind": "chunk", "payload": f"passage {i}", "inputs": [src], "transform": "split@1"}
+                         for i in range(3000)])
+        for ddl in ("DROP INDEX records_fts_live_idx", "DROP INDEX records_fts_retired_idx", "DROP INDEX vectors_live_idx",
+                    "CREATE INDEX records_fts_present_idx ON records USING gin (fts) WHERE fts IS NOT NULL"):
+            led.conn.execute(ddl)
+        led.conn.execute("UPDATE schema_versions SET version = 38, ddl_hash = 'old' WHERE component = 'core'")
+        stop, errors, writes = threading.Event(), [], [0]
+
+        def writer():
+            w = Ledger.connect(schema=SCHEMA)
+            try:
+                n = 0
+                while not stop.is_set():
+                    s = w.put_source(f"w{n}", f"doc://w{n}", {"trust": "verified", "license": "internal"})
+                    w.derive_many([{"kind": "chunk", "payload": f"w{n} p{i}", "inputs": [s], "transform": "split@1"}
+                                   for i in range(20)])
+                    w.retract(f"doc://w{n}", "load")  # reads then writes `records`, as a cascade does
+                    n += 1
+                    writes[0] = n
+            except Exception as e:  # noqa: BLE001 - the assertion shows it
+                errors.append(e)
+            finally:
+                w.close()
+
+        t = threading.Thread(target=writer)
+        t.start()
+        try:
+            time.sleep(0.5)
+            other = Ledger.connect(schema=SCHEMA)
+            try:
+                other.init_schema()  # 0039, 0040 and 0041, beside the writer
+                assert migrate.version(other.conn) == migrate.latest_version()
+            finally:
+                other.close()
+            time.sleep(0.3)
+        finally:
+            stop.set()
+            t.join(60)
+        assert not errors, errors
+        assert writes[0] > 0
+        names = _indexes(led)
+        assert {"records_fts_live_idx", "records_fts_retired_idx"} <= names and "records_fts_present_idx" not in names
+    finally:
+        led.close()
+
+
 def _reloptions(led, index: str) -> list[str] | None:
     return led.conn.execute("SELECT reloptions FROM pg_class WHERE oid = %s::regclass", (index,)).fetchone()["reloptions"]
 
@@ -1218,3 +1398,43 @@ def test_the_migration_files_are_read_once_per_process():
     assert migrate._read.cache_info().misses == 1
     first.append((9999, "9999_x.sql", "SELECT 1"))                  # a caller's list is its own
     assert migrate.migrations()[-1][0] != 9999
+
+
+def test_migration_0042_indexes_the_records_that_can_hold_a_hash():
+    """GK-7: a 41 database gets `records_hashes_idx`, over exactly the rows `upgrade_hashes` may convert outside the
+    content hash (a tombstone's URI, subjects and origins; a dismissal's subjects), so the first start with a secret
+    reads them on it; a live record isn't in it, its status columns aren't read (status changes stay HOT), and 0042
+    runs again from its start harmlessly."""
+    led = fresh()
+    try:
+        led.init_schema()
+        led.conn.execute("DROP INDEX records_hashes_idx")                                        # as before 0042
+        led.conn.execute("DROP FUNCTION receiptdb_holds_hash(text, text[], text[], jsonb)")
+        led.conn.execute("UPDATE schema_versions SET version = 41, ddl_hash = 'old' WHERE component = 'core'")
+        led.init_schema()
+        assert migrate.version(led.conn) == migrate.latest_version()
+        _, _, ddl = next(m for m in migrate.migrations() if m[0] == 42)
+        with led.conn.transaction():
+            led.conn.execute(ddl)  # again from its start
+        L = {"trust": "verified", "license": "internal"}
+        live = led.put_source("a document", "doc://a", L)
+        chunk = led.derive("chunk", "a document", [live], "chunk@1")
+        gone = led.put_source("about Rae", "tickets://rae", {**L, "subjects": ["person:rae"]})
+        led.erase(subject="person:rae", reason="request")
+        led.conn.execute("""UPDATE records SET detected = '{"dismissed": {"subjects": {"sha256:ab": {}}}}' WHERE id = %s""",
+                         (chunk,))
+        led.conn.execute("SET enable_seqscan = off")
+        try:
+            indexed = {r["id"] for r in led.conn.execute(
+                "SELECT id FROM records WHERE receiptdb_holds_hash(uri, subjects, origins, detected)")}
+            plan = " ".join(r["QUERY PLAN"] for r in led.conn.execute(
+                "EXPLAIN SELECT id FROM records WHERE receiptdb_holds_hash(uri, subjects, origins, detected)"))
+        finally:
+            led.conn.execute("RESET enable_seqscan")
+        assert indexed == {gone, chunk} and "records_hashes_idx" in plan, (indexed, plan)
+        pred = led.conn.execute("""SELECT pg_get_expr(i.indpred, i.indrelid) AS p FROM pg_index i
+                                   JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'records_hashes_idx'
+                                     AND c.relnamespace = to_regnamespace(current_schema())""").fetchone()["p"]
+        assert "status" not in pred, pred
+    finally:
+        led.close()

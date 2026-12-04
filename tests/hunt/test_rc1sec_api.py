@@ -1,4 +1,4 @@
-"""The RC1 security review (2026-11-30, Fable; section GB of internal/findings.md), the API area: authentication on
+"""The RC1 security review (2026-11-30, Fable; section GB of the findings register), the API area: authentication on
 every route, the gate, the keyless loopback server, the metrics endpoint. RECEIPTDB_HUNT=1. A probe that passes holds;
 one that fails is a finding. None opens a database connection: the apps are built without their lifespan (no pool) and
 only requests that end before a ledger is taken are sent."""

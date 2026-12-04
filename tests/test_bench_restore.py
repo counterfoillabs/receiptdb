@@ -1,4 +1,4 @@
-"""The M5-09 restore harness's pure part (`bench/restore_checks.py`, `internal/roadmap/m5-09-design.md` section 5) and
+"""The M5-09 restore harness's pure part (`bench/restore_checks.py`; M5-09's design notes, section 5: the checks) and
 `bench.harness.licensed`, without a database or Docker: the change feed after a restore on four histories (W4's
 identity `(id, op, at)`, "redacted" content), state diffs, the recovery settings and the commands' guards, the anchors
 a restored chain can pass, the expectations and verdicts over every cell with and without PR-B and PR-C, the plan and

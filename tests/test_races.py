@@ -275,7 +275,7 @@ def test_a_repeat_write_whose_rescreen_waits_on_an_erasure_is_refused(led):
 
 
 def test_a_plain_repeat_during_an_erasure_returns_before_it_commits(led):
-    """Section 2 of `internal/roadmap/fv7-design.md`: a repeat that writes nothing takes no lock and doesn't wait. It
+    """Section 2 of FV-7's design notes: a repeat that writes nothing takes no lock and doesn't wait. It
     returns the ID while the erasure is still open, and the erasure, committing after it, erases the version and lists
     it in the certificate."""
     rid = led.put_source(POLICY, "hr://policy", L, version_tag="3")

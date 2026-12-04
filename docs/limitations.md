@@ -98,6 +98,9 @@ Each is explained in [compliance/erasure.md](compliance/erasure.md):
   at narrower searches the two are within a point
   ([benchmarks.md](benchmarks.md#the-headline-figures-re-measured)); a vector read back from the ledger is the rounded one. The HNSW index
   takes up to 4,000 dimensions.
+- **ReceiptDB can't see the database host's memory or its memory limit.** A search-index build is sized from its
+  graph and bounded by `RECEIPTDB_INDEX_BUILD_MEMORY_MB` or the server's `maintenance_work_mem`; whether the host has
+  that much free is for you to set ([ops/scaling.md](ops/scaling.md#the-search-index)).
 - **The built-in grounding check is lexical.** It requires an answer's words, and every number, to
   appear in its sources, which catches invented figures and facts outside the sources. It doesn't
   catch a paraphrase that changes the meaning (use `RECEIPTDB_GROUNDING=model`, which asks your configured model),

@@ -307,6 +307,19 @@ spec:
             summary: "{{ "{{ $value }}" }} commits have waited over 10 s for a synchronous standby (namespace {{ "{{ $labels.namespace }}" }})"
             description: "synchronous_standby_names is set and no standby confirms, so every write blocks at COMMIT, then answers 503; searches and reads are still served."
             runbook_url: "{{ $runbooks }}/database-failover.md"
+        # The operational sample a scrape is served (GH-4 4a) going stale: the sampler's samples fail, or one hangs. Its
+        # lag and queue gauges would hold their last values, so the alerts on them couldn't fire. On how far the sampler
+        # is behind its timer (0 on the first scrape after an idle spell, unlike the age), the worst of the workers
+        # behind the pod's port: every scrape carries a stuck worker's, whichever worker answers it.
+        - alert: ReceiptDBMetricsSampleStale
+          expr: max by (namespace) (receiptdb_metrics_sample_overdue_seconds) > 240
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A process's metrics sampler is {{ "{{ $value }}" }} s behind (namespace {{ "{{ $labels.namespace }}" }})"
+            description: "The sampler behind the lag and queue gauges stopped refreshing for over 4 minutes: its samples fail (receiptdb_metrics_sample_failures_total rises) or one hangs, so the alerts on those gauges can't fire."
+            runbook_url: "{{ $runbooks }}/database-failover.md"
         # RECEIPTDB_DIRECT_DSN reaching another database than RECEIPTDB_DSN, or failing while it answers: left on the
         # old primary after a failover, or on the old database after a restore.
         - alert: ReceiptDBDirectDsnMismatch

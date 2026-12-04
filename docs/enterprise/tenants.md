@@ -60,6 +60,10 @@ receipt-ee scim-token revoke --id <token id>
   requests reach the default schema and every tenant (or the one tenant a Transcend silo's URL names) and are reported
   done only when done in every one ([compliance/dsr.md](../compliance/dsr.md)). The default schema's only: answer
   spans to Langfuse or Phoenix and the OpenLineage export.
+- **Statement statistics.** Each tenant's schema adds its own entries to `pg_stat_statements`, so with enough tenants
+  its default `pg_stat_statements.max` (5,000) is outgrown and the extension deallocates entries. Size it as
+  [Sizing](../ops/scaling.md#sizing) says; the server's start, `receipt config check` and the tenant creation that
+  crosses the estimate warn when it may be too small.
 
 ## Webhooks per tenant
 

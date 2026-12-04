@@ -1,4 +1,4 @@
-"""Issue-hunt reproductions (internal/roadmap/11-findings/BRIEF.md). Tests here demonstrate confirmed
+"""Issue-hunt reproductions (the issue hunt's brief). Tests here demonstrate confirmed
 issues, so they fail on the current code until the issue is fixed; they run only with RECEIPTDB_HUNT=1,
 so `make test` stays green. Per-run schema names come from tests/isolation.py (via tests/conftest.py)."""
 

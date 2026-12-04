@@ -61,6 +61,7 @@ import io
 import json
 import os
 import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -362,9 +363,51 @@ def _tree_env(tree: str) -> dict:
     return {**os.environ, "PYTHONWARNINGS": "ignore", "PYTHONPATH": path}
 
 
+_starting = False  # a child is being started: a stop now waits until it has a handle, so it can be killed
+_held: list[int] = []  # the stop that came while one was starting
+
+
+def _stop(signum, _frame):
+    """A stop's handler while REF's worktree exists (`worktree_of`): unwind, through the `finally` that removes it."""
+    if _starting:
+        _held.append(signum)
+        return
+    raise SystemExit(128 + signum)
+
+
+def _run(args, check=False, capture_output=False, **kw) -> subprocess.CompletedProcess:
+    """`subprocess.run`, but a stop that lands while the child is starting doesn't leave it running. `subprocess.run`
+    kills its child on an exception only once `Popen` has returned; one raised inside `Popen` (between the fork and the
+    child's exec, a few ms of every start, longer on a busy machine) leaves the child running with no handle to kill
+    it by: a read still going after the run was stopped, or a `git worktree add` still writing the tree being
+    removed. So the stop is held across the start, and raised once there's a child to kill."""
+    global _starting
+    if capture_output:
+        kw |= {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    _starting = True
+    try:
+        p = subprocess.Popen(args, **kw)
+    except BaseException:
+        _starting = False
+        raise
+    with p:
+        try:  # still held until here: a stop between `Popen` returning and this `try` would skip the kill below
+            _starting = False
+            if _held:
+                raise SystemExit(128 + _held[0])
+            out, err = p.communicate()
+        except BaseException:
+            p.kill()
+            raise
+    r = subprocess.CompletedProcess(args, p.returncode, out, err)
+    if check:
+        r.check_returncode()
+    return r
+
+
 def run_in(tree: str, name: str) -> dict:
     """One read of a case in a fresh process of `tree`'s own code."""
-    r = subprocess.run([sys.executable, "-m", "bench.parse_bounds", "--one", name], capture_output=True, text=True,
+    r = _run([sys.executable, "-m", "bench.parse_bounds", "--one", name], capture_output=True, text=True,
                        cwd=tree, env=_tree_env(tree))
     if r.returncode == 0 and r.stdout.strip():
         return json.loads(r.stdout.strip().splitlines()[-1])
@@ -374,7 +417,7 @@ def run_in(tree: str, name: str) -> dict:
 def cases_in(tree: str) -> list[str] | None:
     """The cases `tree`'s bench has, or None when the tree has no bench to ask (one from before `bench/parse_bounds.py`,
     `772a1b4`), or a broken one."""
-    r = subprocess.run([sys.executable, "-c", "import json, bench.parse_bounds as b; print(json.dumps(sorted(b.CASES)))"],
+    r = _run([sys.executable, "-c", "import json, bench.parse_bounds as b; print(json.dumps(sorted(b.CASES)))"],
                        capture_output=True, text=True, cwd=tree, env=_tree_env(tree))
     return json.loads(r.stdout) if r.returncode == 0 else None
 
@@ -398,14 +441,11 @@ def worktree_of(ref: str):
     if not sha:
         raise SystemExit(f"parse_bounds: --against {ref!r} names no commit here")
     path = tempfile.mkdtemp(prefix="parse-bounds-base.")
-
-    def stop(signum, _frame):
-        raise SystemExit(128 + signum)  # unwinds through `finally`, which subprocess.run's child is killed in too
     # SIGINT too: Python's own Ctrl-C handler isn't installed in a process that starts with SIGINT ignored (anything
     # started in the background by a non-interactive shell, `nohup`), so it would ignore a SIGINT and keep the worktree.
-    previous = {s: signal.signal(s, stop) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    previous = {s: signal.signal(s, _stop) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     try:
-        subprocess.run(["git", "worktree", "add", "--detach", "--quiet", path, sha], check=True, cwd=ROOT)
+        _run(["git", "worktree", "add", "--detach", "--quiet", path, sha], check=True, cwd=ROOT)
         os.makedirs(CACHE, exist_ok=True)
         if os.path.isdir(os.path.join(path, "bench")) and not os.path.exists(os.path.join(path, "bench", ".cache")):
             os.symlink(CACHE, os.path.join(path, "bench", ".cache"))
@@ -413,8 +453,15 @@ def worktree_of(ref: str):
     finally:
         for s in previous:  # a second Ctrl-C mid-removal would interrupt `git worktree remove` and keep the tree
             signal.signal(s, signal.SIG_IGN)
-        subprocess.run(["git", "worktree", "remove", "--force", path], cwd=ROOT, capture_output=True)
+        # `--force` twice: a stop during `git worktree add` kills it with the tree still locked ("initializing"), which
+        # one `--force` refuses to remove and `prune` keeps; the lock is ours, from the add this run started
+        subprocess.run(["git", "worktree", "remove", "--force", "--force", path], cwd=ROOT, capture_output=True)
+        # an add stopped before it wrote `path/.git` fails that removal and keeps its lock, which `prune` respects:
+        # unlock it (ours, as above) and prune it once the directory is gone. The rmtree takes an empty `mkdtemp` too
+        subprocess.run(["git", "worktree", "unlock", path], cwd=ROOT, capture_output=True)
+        shutil.rmtree(path, ignore_errors=True)
         subprocess.run(["git", "worktree", "prune"], cwd=ROOT, capture_output=True)
+        _held.clear()
         for s, h in previous.items():
             signal.signal(s, h)
 

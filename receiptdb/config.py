@@ -338,6 +338,24 @@ SETTINGS: dict[str, Setting] = {s.name: s for s in [
        description="How `RECEIPTDB_DSN` is pooled: `session` (or `none`) for direct connections or a session-mode "
                    "pooler; `transaction` behind a transaction-mode pooler, which needs `RECEIPTDB_DIRECT_DSN` too. "
                    "What each mode does and costs: [ops/postgres.md](ops/postgres.md#connection-poolers)"),
+    _s("RECEIPTDB_STATUS_COUNTS_INTERVAL", "float", "300", minimum=0,
+       area="database",
+       description="Seconds between the exact counts `GET /v1/status` serves (records by status and kind, the search "
+                   "index's `vectors`, `retired` and `to_retire`) once a ledger's records or vectors table is past "
+                   "16 MB: each count scans its tables, so a status call serves the last one (`counted_at`, "
+                   "`counts_age_s`) and queues the next when it is older than this. "
+                   "`RECEIPTDB_STATUS_COUNTS_WORKERS` count the queue, one tenant at a time each, and nothing is "
+                   "counted while nobody polls status. Each server process counts on its own, so `counted_at` can "
+                   "differ between workers and replicas. Before a ledger's first count is in, `counts` is `pending`, "
+                   "with the planner's row estimates. Under 16 MB, or with `0`, every status call counts "
+                   "([ops/monitoring.md](ops/monitoring.md))"),  # status_counts.StatusCounts (GH-16)
+    _s("RECEIPTDB_STATUS_COUNTS_WORKERS", "int", "1", minimum=1,
+       area="database",
+       description="Background counts for `GET /v1/status` (`RECEIPTDB_STATUS_COUNTS_INTERVAL`) each server process "
+                   "runs at once, each on a direct connection of its own with a 60 s statement timeout and a 5 s "
+                   "lock timeout (`RECEIPTDB_STATEMENT_TIMEOUT` and `RECEIPTDB_LOCK_TIMEOUT` where higher), each a "
+                   "statement's: a count is two scans, so it can take about twice that; a count "
+                   "that fails is reported in `counts_error` and tried again at the next poll a minute later"),
     _s("RECEIPTDB_INCARNATION_CHECK_SECONDS", "float", "5", minimum=0.1,
        area="database",
        description="Seconds between the server's reads of the database's incarnation (one row, through the pool): a "
@@ -600,12 +618,18 @@ SETTINGS: dict[str, Setting] = {s.name: s for s in [
                    "when none of them flagged it, released by `receipt release --outcome error` or analysed at its "
                    "next write; `allow`: let in as declared with the detector's `error` kept, counted as "
                    "`unanalysed` in the writer's report, and analysed later by `receipt pii scan`"),  # the detector's own (M4-30)
-    _s("RECEIPTDB_AUTO_INDEX", **_BOOL_OFF,
+    _s("RECEIPTDB_AUTO_INDEX", kind="bool", default="on",
        area="search",
-       description="`on`: the server builds the search index (HNSW) in the background once a ledger has 5,000 "
-                   "vectors and none (checked at startup and after searches; every tenant's ledger). Off, the server "
-                   "only warns; build it with `receipt index build` or the Helm job (see "
-                   "[ops/scaling.md](ops/scaling.md#the-search-index)). On in the quick-start kit"),
+       description="The server builds the search index (HNSW) by itself, in the background, once a ledger has 5,000 "
+                   "vectors and no index (checked at startup and after searches; every tenant's ledger). Every "
+                   "ReceiptDB build (these, `POST /v1/ann-index`, `receipt index build` and so the Helm job, `receipt "
+                   "index prune`'s rebuild, a model cutover's) runs one at a time in the database, whatever the "
+                   "workers and replicas, each with the memory its graph needs, up to the larger of "
+                   "`RECEIPTDB_INDEX_BUILD_MEMORY_MB` and the server's `maintenance_work_mem`. A ledger whose build "
+                   "failed waits a minute before the next try, "
+                   "doubling to about an hour (`/v1/status` shows the failure and the next try). `off` if you choose "
+                   "when builds run (`receipt index build`, the Helm job): the server then only warns (see "
+                   "[ops/scaling.md](ops/scaling.md#the-search-index))"),
     # A search's settings and statement in one pipeline. Off: with the server pinning itself it gained in every arm,
     # but the whole run under taskset on CPUs 0-3 and 0-7 lost 30% at 1 worker and 13% at 2 (+20% at 4; the maintainers'
     # runs of 2026-10-31). Since 2026-11-05 RECEIPTDB_SEARCH_FEWER_MESSAGES (on by default) takes the pipeline whatever
@@ -664,7 +688,7 @@ SETTINGS: dict[str, Setting] = {s.name: s for s in [
        area="search",
        description="`off` makes the search routes behind `RECEIPTDB_POOLER=transaction` run in a transaction of their own, as every other route does, instead of each statement carrying the request's settings in an implicit transaction: the way back for a pooler or proxy that mishandles pipelined statements, since on there every statement of a search is sent in a pipeline with its settings. PgBouncer 1.24.1 in transaction mode is tested (the server warns at start about an older one it can read); older versions, RDS Proxy and other poolers are not yet. Read once, at start. On, a warm indexed search is one round trip with `RECEIPTDB_SEARCH_FEWER_MESSAGES` on, two with it off; off, five and nine. Elsewhere it changes nothing"),
     # A generic plan for the prepared search (planning it again on every execution was a large share of a search's
-    # database CPU; the measurement is internal/roadmap/10-performance.md's, not a public figure). On by default since the server A/Bs of 2026-11-05; read once (`ledger._generic_plan`).
+    # database CPU; the measurement is in the internal performance notes, not a public figure). On by default since the server A/Bs of 2026-11-05; read once (`ledger._generic_plan`).
     _s("RECEIPTDB_SEARCH_GENERIC_PLAN", kind="bool", default="on",
        area="search",
        description="`on` (the default) runs an indexed search's statement "
@@ -690,22 +714,75 @@ SETTINGS: dict[str, Setting] = {s.name: s for s in [
                    "Inside a transaction, and behind `RECEIPTDB_POOLER=transaction` without it (which prepares nothing), it "
                    "sends nothing, and the server warns at start when it was set `on` explicitly. Results are the same either "
                    "way. Read once, at start"),
+    # GH-15: the Memoize node over a search's passage lookup never hit (0 hits, 10 misses in every sampled plan at 10M)
+    # and cost 0.58-0.62 ms of a 3.3 ms search; off by default; read once (`ledger._search_memoize`).
+    _s("RECEIPTDB_SEARCH_MEMOIZE", **_BOOL_OFF,
+       area="search",
+       description="`off` (the default) plans an indexed search without a Memoize node (`enable_memoize = off`, set "
+                   "transaction-locally with the search's other settings, so no other statement sees it): the passage "
+                   "of each hit is read through its primary key in a nested loop instead. A cache in front of that "
+                   "lookup can never hit, since each passage appears once in a result, and on a large corpus the "
+                   "planner sizes it for the rows it expects before the search's limit. `on` lets the planner choose Memoize again, the "
+                   "behaviour before 1.0.0-rc.2. Results are the same either way. Read once, at start"),
+    # GH-17: the filter-first threshold scales with the corpus; the share is a setting because server runs tune it.
+    _s("RECEIPTDB_SEARCH_SELECTIVE_SHARE", "float", "0.002", minimum=0,
+       area="search",
+       description="The share of a model's vectors under which a caller's search runs filter-first (the readable "
+                   "embeddings first, then exact distances for those) instead of through the search index: a "
+                   "caller who can read fewer than 5,000 embeddings, or fewer than this share of the model's "
+                   "vectors where that is more (0.002, 0.2%), up to `RECEIPTDB_SEARCH_SELECTIVE_MAX`, is searched "
+                   "exactly and gets the true nearest k; a filtered index scan finds fewer of them the less a caller reads. Higher sends "
+                   "more callers filter-first, whose cost grows with what they can read. `0` keeps the fixed 5,000. The vector count is the index's own estimate "
+                   "([ops/scaling.md](ops/scaling.md#the-search-index)). Read once, at start"),
+    _s("RECEIPTDB_SEARCH_SELECTIVE_MAX", "int", "20000", minimum=0,
+       area="search",
+       description="The most readable embeddings a caller may have and still be searched filter-first, whatever "
+                   "`RECEIPTDB_SEARCH_SELECTIVE_SHARE` gives: filter-first is exact, and its cost grows with every "
+                   "embedding the caller can read, so this bounds its slowest search. Under it the choice is recall "
+                   "first; over it the search index serves the caller. Never below 5,000. Read once, at start"),
     _s("RECEIPTDB_INDEX_BUILD_MEMORY_MB", "int", "2048", minimum=0,
        area="search",
        description="The most memory (`maintenance_work_mem`) a search-index build may take. Every build path "
                    "(`receipt index build`, the Helm job, `RECEIPTDB_AUTO_INDEX`, `POST /v1/ann-index`, a model "
-                   "cutover) gives the build about what its HNSW graph needs, up to this, and never less than the "
-                   "server's own setting: in memory a build is several times faster (a 1M-vector build took 20.5 min "
-                   "on stock Postgres's 64 MB, 6.1 min with this setting on default Postgres: "
+                   "cutover) gives the build what its HNSW graph needs, up to this or the server's own setting, "
+                   "whichever is larger, and never more than the graph needs: in memory a build is several times "
+                   "faster (a 1M-vector build took 20.5 min on stock Postgres's 64 MB, 6.1 min with this setting on "
+                   "default Postgres: "
                    "[benchmarks.md](benchmarks.md#one-million-chunks-access-data-shapes-and-the-provenance-tax)). A "
-                   "build short of shared memory (a container's `/dev/shm`) is retried without parallel workers. `0` "
-                   "leaves the server's setting. Set it below the database server's free memory"),
+                   "build that won't fit is said before it starts and recorded (`ann_index.build` in `/v1/status`). "
+                   "A build short of shared memory (a container's `/dev/shm`) is retried without parallel workers, "
+                   "and recorded too. `0` leaves the server's setting. Set it below the database server's free "
+                   "memory (`receipt index build --dry-run` shows what a build needs)"),
     _s("RECEIPTDB_INDEX_PRUNE_SHARE", "float", "0.1", minimum=0,
        area="search",
        description="`receipt index prune` (and `Ledger.prune_index`) rebuilds a model's search index once retracted "
                    "and superseded embeddings are at least this share of its entries, leaving them out; below it, it "
                    "does nothing. `0` prunes whenever there's one "
                    "([ops/scaling.md](ops/scaling.md#the-search-index))."),     # Ledger.prune_index, `receipt index prune`
+    _s("RECEIPTDB_SEARCH_RETIRE_INTERVAL", "float", "300", minimum=0,
+       area="search",
+       description="Seconds: the server takes retracted, superseded, stale and held passages out of the full-text "
+                   "index search reads, and the vectors of such embeddings out of an exact search when their model has "
+                   "no index, in the background, a few seconds after a status change and at most once in this many "
+                   "seconds a ledger, one ledger at a time a process (`Ledger.retire_for_search`; nothing is built). "
+                   "`0` turns it off: then only `receipt index prune` does it "
+                   "([ops/scaling.md](ops/scaling.md#the-search-index)). It runs on a direct connection of its own "
+                   "(RECEIPTDB_DIRECT_DSN), one a process at most"),  # server.py, receiptdb/search_retirement.py
+    _s("RECEIPTDB_SEARCH_RETIRE_MAX_ROWS", "int", "100000", minimum=0,
+       area="search",
+       description="The most passages and vectors one background run (RECEIPTDB_SEARCH_RETIRE_INTERVAL) or `receipt "
+                   "index prune` takes out of what search reads; the rest go to the next run, which comes after a short "
+                   "backoff. Each is about 4 KB of WAL with its vector, so this bounds a run's WAL (about 400 MB at the "
+                   "default); `0`: no bound"),
+    _s("RECEIPTDB_SEARCH_RETIRE_PAUSE", "float", "0.05", minimum=0,
+       area="search",
+       description="Seconds the background run (RECEIPTDB_SEARCH_RETIRE_INTERVAL) and `receipt index prune` pause "
+                   "after each batch of 5,000 records they mark, so the WAL and the I/O come paced; `0`: no pause"),
+    _s("RECEIPTDB_SEARCH_RETIRE_FULL_INTERVAL", "float", "86400", minimum=0,
+       area="search",
+       description="Seconds: how often the server's background run (RECEIPTDB_SEARCH_RETIRE_INTERVAL) walks every "
+                   "live passage of a ledger instead of only the status changes since the last run, a safety net; "
+                   "timed by the ledger, from its first run. `0`: never (`receipt index prune --full` still does)"),
     _s("RECEIPTDB_EMBED_MODEL", show="value",
        area="search", shown_default="none for the server (`BAAI/bge-small-en-v1.5` for the CLI)",
        description="The embedder for the `/mcp` endpoint's searches and the server-side `/v1/memory` endpoints "
@@ -805,8 +882,10 @@ SETTINGS: dict[str, Setting] = {s.name: s for s in [
     _s("RECEIPTDB_DENIALS_PER_MINUTE", "int", "60", minimum=0,
        area="audit",
        description="Access denials (every 401 and 403) recorded as `access_denied` events, per schema and process "
-                   "per minute; past it they are counted (`receiptdb_access_denials_total`) and the next one "
-                   "recorded says how many were not. 0 records none; the metric counts them still "
+                   "per minute; a refusal before the caller is known also by its address and its key's ID: that burst, "
+                   "then one a minute. Past it they are counted "
+                   "(`receiptdb_access_denials_total`) and the next one recorded says how many were not. 0 records "
+                   "none; the metric counts them still "
                    "([ops/integrations.md](ops/integrations.md#exporting-the-audit-log-to-a-siem))"),   # access denials recorded per schema and process
     _s("RECEIPTDB_SIEM_SPLUNK_URL", show="url",
        area="audit",

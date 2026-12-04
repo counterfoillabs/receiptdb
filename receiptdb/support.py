@@ -96,7 +96,10 @@ SEARCH_INDEX = {"model": TAKE, "state": TAKE, "needed": TAKE, "leftover": TAKE, 
                 "retired": TAKE, "to_retire": TAKE, "index_bytes": TAKE,
                 # M5-42: the index's parameters against its corpus
                 "built_vectors": TAKE, "vectors_estimate": TAKE, "m": TAKE, "ef_construction": TAKE,
-                "ef_search": TAKE, "ef_source": TAKE, "outgrown": TAKE}
+                "ef_search": TAKE, "ef_source": TAKE, "outgrown": TAKE,
+                # GH-7: how the index's build went
+                "build": {"memory_mb": TAKE, "needed_mb": TAKE, "cap": TAKE, "in_memory": TAKE, "spilled_after": TAKE,
+                          "serial_retry": TAKE, "seconds": TAKE}}
 
 README = """ReceiptDB support bundle
 ========================

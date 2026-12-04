@@ -12,8 +12,9 @@ from . import config, stability
 from ._version import __version__
 from .completion import SHELLS
 from .completion import script as completion_script
-from .ledger import (HOLD_OUTCOMES, LIFECYCLE_OPS, RECORD_KINDS, CascadeBusyError, DeferredErasureError,
-                     KeyStoreUnavailableError, Ledger, NotFoundError, ReceiptError, attach_extensions, counted, plural)
+from .ledger import (HOLD_OUTCOMES, LIFECYCLE_OPS, PASSAGE_RETIRABLE, RECORD_KINDS, CascadeBusyError,
+                     DeferredErasureError, KeyStoreUnavailableError, Ledger, NotFoundError, ReceiptError,
+                     attach_extensions, counted, plural)
 
 
 # Exit codes (docs/cli.md): 0 the command did what it was asked; 1 it ran and couldn't (a check failed, a request was
@@ -22,11 +23,45 @@ from .ledger import (HOLD_OUTCOMES, LIFECYCLE_OPS, RECORD_KINDS, CascadeBusyErro
 # can't be opened here, or a source its content hash can't vouch for (unkeyed, or keyed under a secret this process
 # doesn't have)), `verify-erasure` found no leftovers but the erasure isn't complete (something not yet done),
 # and `receipt-ee sync` had retractions refused; 75 (EX_TEMPFAIL) a large cascade found no slot (M5-49: `--no-wait`, or
-# none within RECEIPTDB_CASCADE_TIMEOUT), or a separate key store didn't answer (M5-09 F2 B), nothing changed.
-EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_UNVERIFIED = 0, 1, 2, 3
+# none within RECEIPTDB_CASCADE_TIMEOUT), or a separate key store didn't answer (M5-09 F2 B), nothing changed; 4
+# `index prune` did part of its work and left the rest to another run holding a ledger (GH-12): changed, not finished.
+EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_UNVERIFIED, EXIT_PARTIAL = 0, 1, 2, 3, 4
 EXIT_TEMPFAIL = 75
 NO_WAIT_HELP = ("exit 75 at once, nothing changed, when a cascade of more than 20,000 records finds every "
                 "RECEIPTDB_CASCADE_SLOTS slot taken, instead of waiting for one")
+
+
+RETIRE_LOCK_WAIT = 600.0  # seconds `receipt index prune` waits for another run holding a ledger's search retirement
+
+
+def _retire_all(led, full: bool, schema: str) -> tuple[dict, int | None]:
+    """`Ledger.retire_for_search` until it is no longer capped, waiting (and saying so once) while another run holds the
+    ledger, up to RETIRE_LOCK_WAIT. Returns the totals, and, when the lock was still held then, how many passages are
+    left (None: none left behind); the caller says so, goes on, and exits 4 (EXIT_PARTIAL) at the end."""
+    import time
+    total: dict = {"retired": 0, "vectors_retired": 0, "read": 0}
+    deadline, told = time.monotonic() + RETIRE_LOCK_WAIT, False
+    while True:
+        ft = led.retire_for_search(full=full)
+        for k in total:
+            total[k] += ft.get(k, 0)
+        if ft.get("busy"):
+            if time.monotonic() >= deadline:
+                left = led.conn.execute(
+                    "SELECT count(*) AS n FROM records WHERE fts IS NOT NULL AND NOT search_retired AND status = ANY(%s)",
+                    (list(PASSAGE_RETIRABLE),)).fetchone()["n"]
+                print(f"receipt: error: {schema}: retired {total['retired']:,} passages and {total['vectors_retired']:,} "
+                      f"vectors; {left:,} passages still to take out of what search reads; another run (the server's "
+                      f"worker) holds this ledger and will continue", file=sys.stderr)
+                return {**ft, **total, "left": left}, left
+            if not told:
+                print(f"{schema}: waiting for another run that holds this ledger's search retirement (the server's "
+                      f"worker), up to {RETIRE_LOCK_WAIT:.0f} s", file=sys.stderr)
+                told = True
+            time.sleep(2.0)
+            continue
+        if not ft.get("capped"):
+            return {**ft, **total}, None
 
 
 def slotted(args, call: Callable):
@@ -239,6 +274,29 @@ def _authenticated(app, host: str) -> bool:
     loopback = host in ("127.0.0.1", "localhost", "::1")
     return (loopback or bool(config.get("RECEIPTDB_API_KEY")) or app.state.key_authenticator is not None
             or config.get("RECEIPTDB_ALLOW_UNAUTHENTICATED"))
+
+
+# The top-level packages each extra a command imports at its start brings: one missing is the extra not installed.
+EXTRA_PACKAGES = {
+    "server": {"uvicorn", "fastapi", "starlette", "pydantic", "pydantic_core", "psycopg_pool", "prometheus_client",
+               "httpx", "mcp", "jwt"},
+    "mcp": {"mcp"},
+}
+
+
+def _missing_extra(command: str, extra: str, e: ModuleNotFoundError) -> None:
+    """A command whose extra isn't installed ends in one line naming the install, as the demos do, not a traceback.
+    Only the package itself missing is that: a submodule of one (`mcp.server.mcpserver`, `pydantic_core._pydantic_core`)
+    is the package installed but broken or at a version this release doesn't take, said as such; a module the extra
+    doesn't bring is a bug, re-raised."""
+    name = e.name or ""
+    package = name.partition(".")[0]
+    if package not in EXTRA_PACKAGES[extra]:
+        raise e
+    if name == package:
+        sys.exit(f"`receipt {command}` needs the {extra} extra: pip install 'receiptdb[{extra}]' (no module {name!r})")
+    sys.exit(f"`receipt {command}`: {package} is installed but has no module {name!r}, so it is broken or a version this "
+             f"release doesn't take: pip install --force-reinstall 'receiptdb[{extra}]'")
 
 
 def _embedder(name: str | None, led: Ledger | None = None):
@@ -828,6 +886,9 @@ def _index(args) -> None:
     """`receipt index build|status|prune`, for one schema or (Enterprise) every tenant's too."""
     import time
 
+    if getattr(args, "probe", False) and not args.dry_run:
+        sys.exit("--probe goes with --dry-run: it asks the server for a build's memory and builds nothing")
+    probed: dict[int, dict] = {}  # --probe's answers by memory
     schemas = [args.schema]
     if args.all_tenants:
         led = Ledger.connect(args.dsn, args.schema)
@@ -835,7 +896,7 @@ def _index(args) -> None:
             schemas += _tenant_schemas(led.conn)
         finally:
             led.close()
-    failed = False
+    failed = partial = False
 
     def say(schema, message, **data):  # one line per schema: text, or with --json one object
         if args.json:
@@ -854,7 +915,22 @@ def _index(args) -> None:
         try:
             state = led.ann_index_state(args.model)
             if args.index_cmd == "prune":
-                for model, r in led.prune_index(args.model, args.min_share).items():
+                # What search reads (GH-12): retired passages, and vectors of models with no index, first; then the
+                # indexes' prune. As text a line of its own; with --json in each model's object (`search_retirement`),
+                # so a schema's lines stay one per model, or alone where nothing is embedded.
+                # Run after run while capped (RECEIPTDB_SEARCH_RETIRE_MAX_ROWS a run, paced), and waiting while another
+                # run (the server's worker) holds the ledger, up to RETIRE_LOCK_WAIT: the command does it all, or says
+                # what it left and, after the rest, exits 4 (EXIT_PARTIAL).
+                ft, left = _retire_all(led, args.full, schema)
+                partial = partial or left is not None  # said; the index's prune and the other schemas go on
+                pruned = led.prune_index(args.model, args.min_share)
+                if not args.json or not pruned:
+                    say(schema, f"search retirement: {plural(ft['retired'], 'passage')} and "
+                                f"{plural(ft['vectors_retired'], 'vector')} no longer active taken out of what search "
+                                f"reads{' (every live passage checked)' if ft['full'] else ''}", search_retirement=ft)
+                for model, r in pruned.items():
+                    if args.json:
+                        r = {**r, "search_retirement": ft}
                     if r["retired"]:
                         say(schema, f"{model}: {plural(r['retired'], 'vector')} of retracted or superseded embeddings taken out "
                                     f"of the search index{', rebuilt' if r['rebuilt'] else ''}", model=model, **r)
@@ -871,18 +947,46 @@ def _index(args) -> None:
             if state["model"] is None:
                 say(schema, "nothing embedded yet (nothing to index)", state="none")
                 continue
+            if getattr(args, "dry_run", False):  # the plan, nothing built (GH-7); --probe asks the server for the memory, for a moment
+                plan = led.ann_build_plan(state["model"], m=args.m, ef_construction=args.ef_construction,
+                                          maintenance_work_mem=args.maintenance_work_mem)
+                if args.probe:  # once per size, so once for every tenant under the same cap: one database's memory
+                    if plan["memory_mb"] not in probed:
+                        probed[plan["memory_mb"]] = led.probe_build_memory(plan["memory_mb"])
+                    plan["probe"] = probed[plan["memory_mb"]]
+                say(schema, _describe_plan(plan), dry_run=True, **plan)
+                continue
             rebuild = args.rebuild and state["state"] in ("ready", "invalid")  # an unrecorded index is rebuilt too
             if state["state"] == "ready" and not rebuild and not state["leftover"] and not state["building"]:
                 say(schema, f"the {state['model']} index is ready{_outgrown_line(state)}", **state)
                 continue
             started = time.monotonic()
+
+            def in_turn(**more) -> tuple[dict | None, dict | None]:
+                """A build in the database's build turn (GH-14): every ReceiptDB build takes it, one at a time. The
+                state is read again once the turn is ours: a build that ran while this waited (a server's, of this
+                ledger) may have left the index ready, and then nothing is built here: (None, that state)."""
+                from .ledger import build_turn
+
+                def waiting(so_far: float) -> None:  # said at once, then once a minute
+                    print(f"{schema}: another ReceiptDB index build holds the database's build turn; waiting"
+                          f"{f' ({so_far:.0f} s so far)' if so_far >= 1 else ''}", file=sys.stderr)
+                with build_turn(led.conn, waiting):
+                    now = led.ann_index_state(state["model"])
+                    if (now["state"] == "ready" and not now["leftover"] and not now["building"]
+                            and not more.get("rebuild")):
+                        return None, now
+                    return led.create_ann_index(state["model"], args.dim, m=args.m, ef_construction=args.ef_construction,
+                                                ef_search=args.ef_search, maintenance_work_mem=args.maintenance_work_mem,
+                                                parallel_workers=args.parallel_workers, **more), None
             try:
-                result = led.create_ann_index(state["model"], args.dim, m=args.m, ef_construction=args.ef_construction,
-                                              ef_search=args.ef_search, maintenance_work_mem=args.maintenance_work_mem,
-                                              parallel_workers=args.parallel_workers, rebuild=rebuild)
+                result, ready = in_turn(rebuild=rebuild)
             except Exception as e:  # noqa: BLE001 - report, go on with the other schemas, exit non-zero at the end
                 print(f"{schema}: building the {state['model']} index failed: {e}", file=sys.stderr)
                 failed = True
+                continue
+            if ready is not None:  # built by another while this waited for the turn: said as the ready one above
+                say(schema, f"the {ready['model']} index is ready{_outgrown_line(ready)}", **ready)
                 continue
             # Another process is building it: wait for that build, as long as it takes (as our own would: PostgreSQL
             # frees the lock when the build ends or its session does, and the Helm Job's deadline bounds a Job).
@@ -902,9 +1006,9 @@ def _index(args) -> None:
                     result = state
                 else:  # that build failed or was stopped: ours replaces or clears what it left
                     # the same build as ours above, the operator's flags included (they were dropped here before M5-42)
-                    result = led.create_ann_index(state["model"], args.dim, m=args.m, ef_construction=args.ef_construction,
-                                                  ef_search=args.ef_search, maintenance_work_mem=args.maintenance_work_mem,
-                                                  parallel_workers=args.parallel_workers)
+                    result, ready = in_turn()
+                    if ready is not None:  # another build left it ready meanwhile: as the branch above
+                        state = result = ready
             if result is state and rebuild:  # the other process's build ended: said as it is, not as a build of ours
                 say(schema, f"the {state['model']} index is ready{_outgrown_line(state)}: another process's build ended "
                             f"after {time.monotonic() - started:.0f} s of waiting, and nothing was rebuilt here (if that "
@@ -926,6 +1030,8 @@ def _index(args) -> None:
             led.close()
     if failed:
         sys.exit(1)
+    if partial:
+        sys.exit(EXIT_PARTIAL)
 
 
 def _embed_model(args) -> None:
@@ -1104,6 +1210,14 @@ def _config_database(report) -> dict:
             seen = replication.read(conn)
             out["replication"] = replication.describe(seen)
             report.warnings.extend(replication.assess(seen))
+            if tenants := _tenant_schemas(conn):  # GH-6, Enterprise: each tenant's statements are entries of their own
+                from . import statements
+                maximum = statements.setting(conn)
+                if maximum is not None:
+                    out["pg_stat_statements.max"] = (f"{maximum:,} ({statements.needed(len(tenants) + 1):,} advised for "
+                                                     f"{plural(len(tenants), 'tenant')}, with headroom)")
+                    if said := statements.warning(maximum, len(tenants)):
+                        report.warnings.append(said)
             exists = conn.execute("SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = %s) AS e",
                                   (schema,)).fetchone()["e"]
             if exists:
@@ -1176,6 +1290,41 @@ def _outgrown_line(state: dict) -> str:
             f"{state['ef_search']} ({state['ef_source']})")
 
 
+def _describe_plan(plan: dict) -> str:
+    """`receipt index build --dry-run`: what a build would be given and do (GH-7), and with --probe what the server said."""
+    from .annbuild import CAP_NAMES, mb
+    share = plan["in_memory_share"]
+    where = ("all of it in memory" if share >= 1 else
+             f"about {round(100 * (1 - share))}% of it on disk, several times slower: give it {mb(plan['needed_mb'])} "
+             "(RECEIPTDB_INDEX_BUILD_MEMORY_MB) if the database server has that much free")
+    par = plan["parallel"]
+    if not par["workers"]:
+        shm = "no parallel workers (max_parallel_maintenance_workers is 0): no shared memory for the graph"
+    else:
+        shm = (f"a parallel build (up to {par['workers']} workers) reserves all {mb(par['shm_mb'])} as dynamic shared "
+               f"memory at its start ({par['dynamic_shared_memory_type']}"
+               f"{': /dev/shm' if par['dynamic_shared_memory_type'] == 'posix' else ''})")
+        if par["pool_may_cover"]:
+            shm += (f", which min_dynamic_shared_memory ({mb(par['min_dynamic_shared_memory_mb'])}) may cover "
+                    "(shared with every parallel query)")
+        shm += "; short of it, the build runs on one core"
+    out = (f"the {plan['model']} index would be built over {plan['vectors']:,} vectors (m={plan['m']}, "
+           f"ef_construction={plan['ef_construction']}): it needs {mb(plan['needed_mb'])} to build in memory and "
+           f"would get {mb(plan['memory_mb'])} ({CAP_NAMES[plan['cap']]}), {where}; {shm}. Nothing built (--dry-run)")
+    probe = plan.get("probe")
+    if probe is not None:
+        if probe["granted"] is None:
+            out += f". Probe: {probe['error']}"
+        elif probe["granted"]:
+            out += f". Probe: the server granted a parallel build {mb(probe['memory_mb'])}"
+        elif probe["shared_memory"] == "short":
+            out += (f". Probe: the server could not give a parallel build {mb(probe['memory_mb'])} of shared memory "
+                    "(/dev/shm too small: docs/ops/scaling.md); a build would run on one core")
+        else:
+            out += f". Probe: the server refused it ({probe['sqlstate']}: {probe['error']})"
+    return out
+
+
 def _describe_index(state: dict) -> str:
     if state["model"] is None:
         return "nothing embedded yet"
@@ -1186,7 +1335,8 @@ def _describe_index(state: dict) -> str:
     if state.get("leftover"):
         what += " (an interrupted rebuild left an index beside it: `receipt index build` finishes or clears it)"
     if state["state"] == "ready":
-        return what + _outgrown_line(state)
+        from .annbuild import describe_build
+        return what + _outgrown_line(state) + describe_build(state.get("build"))
     if state["needed"]:
         return f"{what} and needed: at least {state['threshold']} vectors, so search is exact and grows with the corpus"
     return f"{what} (fewer than {state['threshold']} vectors: exact search is fine for now)"
@@ -1441,6 +1591,14 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--rebuild", action="store_true",
                    help="replace a ready index with a new build (built beside it, so search keeps its index "
                         "meanwhile); `receipt index prune` does this by itself when it's worth it")
+    b.add_argument("--dry-run", action="store_true",
+                   help="build nothing: print the plan (vectors, m and ef_construction, the memory the graph needs "
+                        "and the memory it would get, and where from, the share built in memory, the /dev/shm a "
+                        "parallel build takes), from arithmetic and pg_settings only")
+    b.add_argument("--probe", action="store_true",
+                   help="with --dry-run: also ask the server for that memory with a ten-row parallel build, rolled "
+                        "back, and say whether it was granted. It really takes the memory for a moment: past the "
+                        "database's memory limit (a container's) that can end the database, so ask only knowing that")
     st = index.add_parser("status", help="whether the index exists, is being built (or rebuilt: ready, with "
                                          "a build running), or is missing and needed; for a ready one, the search breadth in effect and whether the corpus has outgrown "
                                          "its graph (outgrown: rebuild with `receipt index build --rebuild`)")
@@ -1451,11 +1609,15 @@ def build_parser() -> argparse.ArgumentParser:
                                                          "a ready index's parameters, ef_search, ef_source and outgrown")
     pr = index.add_parser("prune", help="once retracted and superseded embeddings are a share of the index's entries "
                                         "(RECEIPTDB_INDEX_PRUNE_SHARE), take their vectors out and rebuild it beside "
-                                        "the old one. The vectors stay stored, for point-in-time replay and restores. "
-                                        "Safe to run any time, e.g. daily")
+                                        "the old one; first, take retracted, superseded, stale and held passages out "
+                                        "of the full-text index search reads (and such vectors, for a model with no "
+                                        "index), as the server does in the background. The vectors and passages stay "
+                                        "stored, for point-in-time replay and restores. Safe to run any time, e.g. daily")
     pr.add_argument("--model", help="an embedding model (default: every model)")
     pr.add_argument("--min-share", type=float, help="the share that triggers it (default: $RECEIPTDB_INDEX_PRUNE_SHARE "
                                                     "or 0.1); 0 prunes whenever there's anything to prune")
+    pr.add_argument("--full", action="store_true", help="check every live passage for one to take out of the full-text "
+                                                        "index, not only the status changes since the last run")
     for sp in (b, pr):
         _json_arg(sp, "one JSON object per schema, for scripts")
     for sp in (b, st, pr):
@@ -1947,6 +2109,8 @@ def guarded(run, prog: str = "receipt") -> None:
     can't be reached, and Ctrl-C (130) all end this way; usage errors keep argparse's 2; a traceback means a bug."""
     import psycopg
 
+    from .scanners import ScannerUnavailable
+
     try:
         run()
     except SystemExit as e:
@@ -1961,7 +2125,8 @@ def guarded(run, prog: str = "receipt") -> None:
     except KeyStoreUnavailableError as e:  # nothing changed: run it again (M5-09 F2 B)
         print(f"{prog}: error: {e}", file=sys.stderr)
         raise SystemExit(EXIT_TEMPFAIL) from None
-    except (ReceiptError, config.ConfigError) as e:  # a refusal; a setting that doesn't parse or is missing its pair
+    except (ReceiptError, config.ConfigError, ScannerUnavailable) as e:
+        # a refusal; a setting that doesn't parse or is missing its pair; a scanner whose extra or model isn't installed
         raise SystemExit(f"{prog}: error: {e}") from None
     except (psycopg.errors.DeadlockDetected, psycopg.errors.SerializationFailure,
             psycopg.errors.LockNotAvailable, psycopg.errors.QueryCanceled) as e:
@@ -2008,16 +2173,21 @@ def _main(argv: list[str] | None = None) -> None:
     if args.cmd in ("mcp", "hashes"):  # both connect, and `mcp` and `hashes upgrade` build a ledger (CC-4)
         _refuse_removed_tenant(args, builds=args.cmd == "mcp" or args.hashes_cmd == "upgrade")
     if args.cmd == "mcp":
-
-        from .mcp_server import main as mcp_main
+        try:
+            from .mcp_server import main as mcp_main
+        except ModuleNotFoundError as e:
+            _missing_extra("mcp", "mcp", e)
 
         mcp_main()
         return
 
     if args.cmd == "serve":
-        import uvicorn
+        try:
+            import uvicorn
 
-        from .server import create_app
+            from .server import create_app
+        except ModuleNotFoundError as e:
+            _missing_extra("serve", "server", e)
 
         try:
             app = create_app(args.dsn, args.schema)

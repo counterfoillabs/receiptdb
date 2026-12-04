@@ -31,9 +31,9 @@ The same from any machine with the release installed and `RECEIPTDB_DSN` set:
 <!-- drill: confirm -->
 ```console
 $ receipt migrate
-core in receipt: upgrading from version 36 to 37, 1 migration
+core in receipt: upgrading from version 42 to 43, 1 migration
 core in receipt: baseline confirmed in 0.00 s
-core in receipt: 0037_example.sql failed after 0.00 s and was rolled back; the schema stays at version 36, the migrations before it kept: division by zero
+core in receipt: 0043_example.sql failed after 0.00 s and was rolled back; the schema stays at version 42, the migrations before it kept: division by zero
 receipt: error: the upgrade stopped: division by zero; the migrations before it are kept, and running `receipt migrate` again continues from there
 ```
 
@@ -48,10 +48,10 @@ wait for it. Then run it again: it continues from the last good version.
 <!-- drill: fix -->
 ```console
 $ receipt migrate
-core in receipt: upgrading from version 36 to 37, 1 migration
+core in receipt: upgrading from version 42 to 43, 1 migration
 core in receipt: baseline confirmed in 0.00 s
-core in receipt: 0037_example.sql applied in 0.00 s (version 37 of 37)
-core in receipt: at version 37, 0.01 s in all
+core in receipt: 0043_example.sql applied in 0.00 s (version 43 of 43)
+core in receipt: at version 43, 0.01 s in all
 1 migration applied in 0.0 s; schema receipt is current
 ```
 

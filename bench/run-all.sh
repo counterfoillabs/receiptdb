@@ -25,6 +25,16 @@
 #                                    compare with), PgBouncer on the database machine
 #                                    (docker-compose.pooler.yml) for those two steps alone, API_POOLER_POOL server
 #                                    connections (default four times the database machine's vCPUs); bench/tuning.md
+#   SOAK_MINUTES=1440 STEPS=soak-steady bench/run-all.sh tuned
+#                                    GH-13's steady-state soak, on the tuned pass and only when STEPS names it: bench.soak
+#                                    --profile steady (1M chunks preloaded and indexed, then RECEIPTDB_AUTO_INDEX=on, a
+#                                    5,000-word Zipf vocabulary, retract rate 0.05 and ingest holding the corpus at the
+#                                    preload's size), aborting under 10 GB free on the database machine. The
+#                                    `soak` step is the gh13 profile, as before. SOAK_MINUTES is its length (default 60);
+#                                    SOAK_ARGS its own arguments, later so they win (e.g. "--preload 2000000
+#                                    --retract-rate 0.1": the vectors and their index, ~2 GB a million chunks of the
+#                                    database's ~6 GB, fit the tuned pass's 8GB shared_buffers; 10M would not);
+#                                    results-soak.json records every setting and shared_buffers
 # Besides the figures, each pass profiles the API server under load and a batch writer with py-spy (profile-api,
 # profile-writer: <pass>/profiles/, a flame graph and the top functions each; bench/profiles.py), separately from the
 # steps that measure them, and ends with index-usage.txt: index and table statistics and, where pg_stat_statements is
@@ -486,6 +496,9 @@ for pass in $PASSES; do
   if [ "$pass" = default ]; then run "$pass" upgrade -m bench.upgrade --chunks 1000000; fi  # 0.3.1 -> this code at 1M (M1-05)
   if [ "$pass" = default ]; then run "$pass" feed_backfill -m bench.feed_backfill --events 1000000; fi  # migration 0012 at 1M events (M2-14)
   if [ "$pass" = default ]; then RECEIPTDB_HUNT=1 run "$pass" ids -m tests.hunt.probe_random_ids 1000000; fi  # H-006: content IDs vs ordered keys (M2-15)
+  if [ "$pass" = tuned ] && [[ " ${STEPS:-} " == *" soak-steady "* ]]; then  # GH-13's steady state, only when named
+    run "$pass" soak-steady -m bench.soak --profile steady --minutes "${SOAK_MINUTES:-60}" ${DB_SSH:+--db-ssh "$DB_SSH"} ${SOAK_ARGS:-}
+  fi
   if [ "$pass" = default ]; then run "$pass" events_retention -m bench.events_retention; fi  # archive-and-delete at 5M events (M2-13, ADR-0008)
   if [ "$pass" = default ]; then run "$pass" soak -m bench.soak --minutes 60; fi
   index_usage "$pass"

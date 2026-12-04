@@ -10,7 +10,8 @@ import psycopg
 import pytest
 
 from receiptdb import HashEmbedder, Ledger, Policy
-from receiptdb.ledger import (ANN_SETTINGS, _acl_where, KEYWORD_PER_TERM, REDACT_EVENTS_SQL, REDACTED_TEXT_KEYS,
+import receiptdb.ledger as ledger_mod
+from receiptdb.ledger import (ANN_SETTINGS, _acl_where, _ann_params, _ann_settings, KEYWORD_PER_TERM, REDACT_EVENTS_SQL, REDACTED_TEXT_KEYS,
                               SELECTIVE_ROWS, _SELECTIVE_CACHE, _redact_events_sql, _redact_events_texts)
 from tests.helpers import explain
 
@@ -59,18 +60,24 @@ def led():
 
 
 def captured(led, fn) -> list[tuple[str, dict | None]]:
-    """The statements `fn(led)` ran, with their parameters."""
-    statements, execute = [], led.conn.execute
+    """The statements `fn(led)` ran, with their parameters. A search's settings sent in one message with its statement
+    (`Ledger._with_settings` with the switches off: "settings; statement" on a client-bound cursor) count as the two."""
+    statements, execute, client_execute = [], led.conn.execute, psycopg.ClientCursor.execute
 
     def record(query, params=None, **kw):
         statements.append((query if isinstance(query, str) else query.as_string(led.conn), params))
         return execute(query, params, **kw)
 
-    led.conn.execute = record
-    try:
+    def record_client(cur, query, params=None, **kw):
+        statements.extend((part, params) for part in query.split("; ", 1))
+        return client_execute(cur, query, params, **kw)
+
+    # Undone as monkeypatch undoes: the connection's and ClientCursor's own attributes removed, not left pinned to
+    # the methods they inherit (a later patch of psycopg.Cursor.execute, as tests.helpers.RoundTrips makes, applies).
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(led.conn, "execute", record)
+        mp.setattr(psycopg.ClientCursor, "execute", record_client)
         fn(led)
-    finally:
-        led.conn.execute = execute
     return statements
 
 
@@ -79,7 +86,7 @@ def plan(led, query: str, params, *, generic: bool, settings: str | None = None)
     with led.conn.transaction(force_rollback=True):
         led.conn.execute(f"SET LOCAL plan_cache_mode = {'force_generic_plan' if generic else 'force_custom_plan'}")
         if settings:
-            led.conn.execute(settings, ("100",))
+            led.conn.execute(settings, _ann_params(100, None))
         return explain(led.conn, query, params, generic=generic)
 
 
@@ -103,6 +110,19 @@ def seq_scans(node: dict, rel: str) -> bool:
     return any(seq_scans(c, rel) for c in node.get("Plans", []))
 
 
+def walk(node: dict) -> list[dict]:
+    """Every node of the plan."""
+    return [node] + [n for child in node.get("Plans", []) for n in walk(child)]
+
+
+def nodes(node: dict, kind: str) -> list[dict]:
+    """Every node of `kind` in the plan."""
+    found = [node] if node.get("Node Type") == kind else []
+    for child in node.get("Plans", []):
+        found += nodes(child, kind)
+    return found
+
+
 def one(statements, marker: str):
     return next((q, p) for q, p in statements if marker in q)
 
@@ -119,14 +139,45 @@ class TestHotQueries:
         assert uses_index(p, "ann_"), p
         assert rows_read(p, "vectors") < N // 10
 
+    def test_ann_search_plans_no_memoize(self, led, generic):
+        """GH-15: under the search's own settings (`_ann_settings`, RECEIPTDB_SEARCH_MEMOIZE off by default) the plan
+        has no Memoize node, whose cache over the passage lookup never hit at 10M (each passage is in a result once)
+        and cost a fifth of a search; each passage is read by an index scan of `records_pkey` in a nested loop."""
+        _SELECTIVE_CACHE.clear()
+        q = EMB.embed("topic3 item")
+        query, params = one(captured(led, lambda l: l.search_vector(q, EMB.model, Policy(principals=("group:many",)), 10)),
+                            "ORDER BY distance")
+        assert "'enable_memoize', 'off'" in _ann_settings(generic)
+        p = plan(led, query, params, generic=generic, settings=_ann_settings())
+        assert uses_index(p, "ann_") and not nodes(p, "Memoize"), p
+        loops = [n for n in nodes(p, "Nested Loop") if any(c.get("Index Name") == "records_pkey" and c.get("Alias") == "p"
+                                                                 for c in n["Plans"])]
+        assert loops, p
+
     def test_filter_first_search_reads_only_the_readable_set(self, led, generic):
         """A caller who can read little: the readable set first, then distances for those rows only."""
         _SELECTIVE_CACHE.clear()
         q = EMB.embed("secret item 3")
         query, params = one(captured(led, lambda l: l.search_vector(q, EMB.model, Policy(principals=("group:few",)), 10)),
-                            "WITH readable AS MATERIALIZED")
+                            "readable AS MATERIALIZED")
         p = plan(led, query, params, generic=generic)
         assert rows_read(p, "vectors") <= 60, p
+
+    def test_filter_first_carries_no_payload_through_the_ordering(self, led, generic, monkeypatch):
+        """GH-17 review: the readable set is materialized with IDs only and the rows read for the top k, so a caller
+        with tens of thousands of readable rows doesn't spill their payloads to temp files (25.5 MB at 20,000)."""
+        monkeypatch.setattr(ledger_mod, "SELECTIVE_ROWS", 10 ** 9)  # all 12,000 readable rows, filter-first
+        _SELECTIVE_CACHE.clear()
+        q = EMB.embed("topic3 item")
+        query, params = one(captured(led, lambda l: l.search_vector(q, EMB.model, Policy(principals=("group:many",)), 10)),
+                            "readable AS MATERIALIZED")
+        _SELECTIVE_CACHE.clear()
+        p = plan(led, query, params, generic=generic)
+        assert rows_read(p, "records") <= 2 * N + 2 * 10 + 200, p
+        verbose = led.conn.execute("EXPLAIN (VERBOSE, FORMAT JSON) " + query, params).fetchone()["QUERY PLAN"][0]["Plan"]
+        ctes = {n["Subplan Name"]: n["Output"] for n in walk(verbose) if n.get("Subplan Name", "").startswith("CTE ")}
+        assert set(ctes) == {"CTE matching", "CTE o", "CTE readable", "CTE top"}, ctes
+        assert not any("payload" in c or "acl" in c for out in ctes.values() for c in out), ctes
 
     def test_keyword_candidates_are_bounded(self, led, generic):
         q = EMB.embed("shared topic3")
@@ -137,7 +188,7 @@ class TestHotQueries:
         # The generic arm explains a generic plan: the terms as parameters, not values (`explain`)
         assert bool(re.search(r"to_tsquery\('simple'::regconfig, \$\d+\)", json.dumps(p))) is generic, p
         assert rows_read(p, "records") <= KEYWORD_PER_TERM * 5, p  # bounded per term, though "shared" is in every passage
-        assert uses_index(p, "records_fts_present_idx"), p  # the partial index (M2-25): keyword search implies fts IS NOT NULL
+        assert uses_index(p, "records_fts_live_idx"), p  # the partial index (M2-25, GH-12): fts IS NOT NULL, not retired
 
     def test_followups_read_about_what_they_return(self, led, generic):
         query, params = one(captured(led, lambda l: l.followups(limit=50)), "ORDER BY h.at DESC")
@@ -258,12 +309,14 @@ class TestHotQueries:
         _SELECTIVE_CACHE.clear()
         q = EMB.embed("secret item 3")
         statements = captured(led, lambda l: l.search_vector(q, EMB.model, Policy(bypass_acl=True), 10, meta={"team": "few"}))
-        for marker in ("LIMIT %(cap)s", "WITH readable AS MATERIALIZED"):
+        for marker in ("LIMIT %(cap)s", "readable AS MATERIALIZED"):
             query, params = one(statements, marker)
             with led.conn.transaction(force_rollback=True):
                 led.conn.execute("ANALYZE records")
                 p = plan(led, query, params, generic=generic)
-            assert rows_read(p, "records") <= 2 * 50 + 10, (marker, rows_read(p, "records"), p)
+            # and the search's top 10 read again by key, embedding and passage (GH-17 review: no payloads sorted)
+            bound = 2 * 50 + 10 + (2 * 10 if marker.startswith("readable") else 0)
+            assert rows_read(p, "records") <= bound, (marker, rows_read(p, "records"), p)
 
     def test_erasure_by_subject_finds_the_subject_through_its_index(self, led, generic):
         """M2-25: the subjects index is partial (subjects <> '{}'); the erasure seed says so, so it is still used."""

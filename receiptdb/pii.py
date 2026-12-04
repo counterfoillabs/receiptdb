@@ -27,7 +27,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from .scanners import HTTP_TIMEOUT, Candidate, Verdict, open_breaker
+from .scanners import HTTP_TIMEOUT, Candidate, ScannerUnavailable, Verdict, open_breaker
 
 try:
     from . import metrics as _metrics
@@ -229,14 +229,14 @@ class PiiDetector:
             from presidio_analyzer import AnalyzerEngine, Pattern, PatternRecognizer
             from presidio_analyzer.nlp_engine import NlpEngineProvider
         except ImportError as e:
-            raise RuntimeError("RECEIPTDB_SCAN=pii without RECEIPTDB_PII_URL needs Presidio in this process: "
+            raise ScannerUnavailable("RECEIPTDB_SCAN=pii without RECEIPTDB_PII_URL needs Presidio in this process: "
                                "pip install 'receiptdb[pii]', and a spaCy model (python -m spacy download "
                                f"{model})") from e
         try:
             nlp = NlpEngineProvider(nlp_configuration={"nlp_engine_name": "spacy", "models": [
                 {"lang_code": self.language, "model_name": model}]}).create_engine()
         except OSError as e:  # spaCy's "can't find model"
-            raise RuntimeError(f"the spaCy model {model} isn't installed: python -m spacy download {model}") from e
+            raise ScannerUnavailable(f"the spaCy model {model} isn't installed: python -m spacy download {model}") from e
         engine = AnalyzerEngine(nlp_engine=nlp, supported_languages=[self.language])
         if "UK_NINO" in self.entities and "UK_NINO" not in engine.get_supported_entities(self.language):
             # Disabled in Presidio's default registry (conf/default_recognizers.yaml): enabled here when asked for, so

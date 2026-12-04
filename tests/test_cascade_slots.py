@@ -1,4 +1,4 @@
-"""The large cascades' admission (roadmap M5-49, `internal/roadmap/m5-49-design.md`): a cascade of more than
+"""The large cascades' admission (roadmap M5-49, and its design notes): a cascade of more than
 CASCADE_BATCH records (retract, supersede, quarantine, mark_stale, erase, relabel, and their dry runs) takes one of
 RECEIPTDB_CASCADE_SLOTS database-wide slots, transaction-scoped advisory locks, or is refused at once with nothing
 changed (`CascadeBusyError`, 503 `CascadeBusy` with `Retry-After`); the CLI waits for one, or exits 75 with

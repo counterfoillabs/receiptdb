@@ -18,7 +18,7 @@ templates beside it.
 The shipped trees: receiptdb/, ee/, deploy/, site/, clients/, examples/, scripts/, docs/ and the root's `.md` files.
 Not internal/ or research/ (history, left as written), and not tests/ (fixtures name made-up paths). CHANGELOG.md is
 history too: its links must resolve, and a page it names in plain text is left as written; so is a migration's text,
-which its fingerprint freezes. (The validation runs' recorded output lives in internal/validation/records/.)
+which its fingerprint freezes. (The validation runs' recorded output is kept outside the shipped trees.)
 """
 
 import importlib.util
@@ -33,8 +33,8 @@ TEXT = {".md", ".py", ".yml", ".yaml", ".toml", ".json", ".sh", ".html", ".txt",
         ".ini", ".j2", ""}
 HISTORY = {"CHANGELOG.md"}  # links checked, plain text not
 # A migration's text is frozen: its fingerprint (receiptdb/migrate.py) covers its comments, so a docs path in one is
-# left as written. So is a validation run's recorded output, should one land in docs/validation/ (the records are in
-# internal/validation/records/ since M6-25): the evidence of what the code printed on that day.
+# left as written. So is a validation run's recorded output, should one land in docs/validation/ (the records
+# moved out of the shipped trees in M6-25): the evidence of what the code printed on that day.
 FROZEN = re.compile(r"(?:^|/)migrations/.+\.sql$|^docs/validation/[^/]+\.json$")
 # The Community export's templates, whose links resolve from where the export puts them
 TEMPLATE_HOME = {"scripts/community/CONTRIBUTING.md": "CONTRIBUTING.md",

@@ -176,7 +176,10 @@ def _reference(led, policy: Policy, meta: dict | None, params: dict) -> tuple[st
     terms = sorted(int(k[1:]) for k in params if re.fullmatch(r"t\d+", k))
     ref = {k: params[k] for k in ("model", "q", "tsq", "depth", "pool", "per_term")}
     ref.update({f"{c}{i}": params[f"{c}{i}"] for i in terms for c in "tw"})
-    first = [_active_where(policy, "p", ref), "p.kind <> 'answer'"]
+    # The full-text index the statement reads (GH-12: the live one, both for a replay), as the code chooses it: the
+    # comparison is of M5-30's restructuring, and with the per-term cut firing which rows a branch reads is the scan's.
+    live = "(NOT p.search_retired OR p.search_retired)" if policy.point_in_time else "NOT p.search_retired"
+    first = [live, _active_where(policy, "p", ref), "p.kind <> 'answer'"]
     if policy.kinds:
         first.append("p.kind = ANY(%(kinds)s)")
         ref["kinds"] = list(policy.kinds)
@@ -217,7 +220,7 @@ def soak():
     """A soak-shaped corpus of about 5,000 chunks (bench/soak.py's words, 12-word chunks, readers `*`, `group:eng` or
     `group:hr`), with 1% of the documents verified and readable by `group:legal` only, a tenth of the derived records
     summaries, a `team` in each one's metadata, some documents retracted, and a moment halfway through for replay."""
-    from bench.soak import WORDS
+    from bench.soak import LEGACY_WORDS as WORDS
     try:
         led = Ledger.connect(schema="receipt_test_hybrid_soak")
     except psycopg.OperationalError:

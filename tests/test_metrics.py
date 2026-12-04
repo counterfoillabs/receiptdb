@@ -13,6 +13,13 @@ H = {"Authorization": "Bearer k"}
 SCHEMA = "receipt_test_metrics"
 
 
+def fresh_scrape(client, headers=None) -> str:
+    """A scrape after a sample taken now: the scrape serves the sampler's last sample, taken on its own thread every
+    10 s while scraped (GH-4 4a), so a test that has just written takes one first."""
+    assert client.app.state.metrics_sampler.refresh()
+    return client.get("/metrics", headers=headers or {}).text
+
+
 @pytest.fixture
 def client(monkeypatch):
     import psycopg
@@ -78,7 +85,7 @@ def test_operational_metrics(client):
         {"kind": "summary", "payload": "s", "inputs": [src], "transform": "sum@1"}]}).json()["ids"]
     client.post("/v1/records", headers=H, json={"kind": "chunk", "payload": "p2", "inputs": [summary], "transform": "t@1"})
     client.post("/v1/retract", headers=H, json={"uri": "wiki://ops", "reason": "r"})
-    body = client.get("/metrics").text
+    body = fresh_scrape(client)
     assert 'receiptdb_cascade_duration_seconds_count{op="retract"}' in body
     assert 'receiptdb_cascade_records_count{op="retract"}' in body
     assert 'receiptdb_rederive_queue_pending{tenant="default"}' in body
@@ -104,7 +111,7 @@ def test_status_reports_queues_and_metrics_survive_a_database_error(client, monk
     assert "webhooks" not in status  # no webhook configured
     from receiptdb import Ledger
     monkeypatch.setattr(Ledger, "operational_stats", lambda self, **k: 1 / 0)
-    client.app.state  # the sample is cached for 10 s: force a fresh one
+    assert client.app.state.metrics_sampler.refresh() is False  # on the sampler's thread, never the scrape's
     r = client.get("/metrics")
     assert r.status_code == 200  # a scrape never fails over the database
 
@@ -214,23 +221,17 @@ def test_an_uncounted_full_sync_clears_the_feed_missed_count(monkeypatch):
 
 
 def test_a_failed_sample_keeps_the_connector_series(client, monkeypatch):
-    """CC-10: a scrape while the database is unreachable keeps the last sample, as the sampler's comment says, rather
-    than an empty map that `render` would read as every tenant removed, dropping each connector's series (an overdue
-    one's included) for the outage. A removed tenant's still go at the next good sample."""
-    import time as real_time
-    import types
-
+    """CC-10: a sample taken while the database is unreachable keeps the last one, rather than an empty map that
+    `render` would read as every tenant removed, dropping each connector's series (an overdue one's included) for the
+    outage. The failure is counted and the sample's age grows (GH-4 4a). A removed tenant's still go at the next good
+    sample."""
     import psycopg
 
-    from receiptdb import server
+    from receiptdb import metrics
+    sampler = client.app.state.metrics_sampler
 
-    offset = [0.0]
-    clock = types.SimpleNamespace(**{k: getattr(real_time, k) for k in dir(real_time) if not k.startswith("_")})
-    clock.monotonic = lambda: real_time.monotonic() + offset[0]
-    monkeypatch.setattr(server, "time", clock)  # each scrape past the sample's 10 s cache
-
-    def scrape() -> str:
-        offset[0] += 11.0
+    def scrape(good: bool = True) -> str:
+        assert sampler.refresh() is good
         return client.get("/metrics").text
 
     plain = {"success_age_seconds": 30.0, "interval_seconds": 300.0, "outcome": None, "last": None}
@@ -238,16 +239,19 @@ def test_a_failed_sample_keeps_the_connector_series(client, monkeypatch):
     monkeypatch.setattr(Ledger, "operational_stats", lambda self, **k: {**stats(self, **k), "connectors": {"drive": plain}})
     series = 'receiptdb_connector_success_age_seconds{connector="drive",tenant="default"}'
     assert series in scrape()
+    failures = metrics.METRICS_SAMPLE_FAILURES._value.get()
 
     def unreachable(*a, **k):
         raise psycopg.OperationalError("connection refused")
-    with monkeypatch.context() as m:  # the database down: the pool's 2 s timeout
-        m.setattr(client.app.state.pool, "connection", unreachable)
-        body = scrape()
+    with monkeypatch.context() as m:  # the database down: the sampler's connection lost and not reopened
+        sampler._close()
+        m.setattr(sampler, "connect", unreachable)
+        body = scrape(good=False)
     assert series in body and 'receiptdb_rederive_queue_pending{tenant="default"}' in body
     with monkeypatch.context() as m:  # a ledger's stats raising mid-loop: the same
         m.setattr(Ledger, "operational_stats", lambda self, **k: 1 / 0)
-        assert series in scrape()
+        assert series in scrape(good=False)
+    assert metrics.METRICS_SAMPLE_FAILURES._value.get() == failures + 2
     monkeypatch.setattr(Ledger, "operational_stats", lambda self, **k: {**stats(self, **k), "connectors": {}})
     assert series not in scrape()  # a good sample without it: gone
 
@@ -262,7 +266,7 @@ def test_import_runs_are_gauges_per_source(client):
     status = client.get("/v1/status", headers=H).json()
     run = status["queues"]["imports"]["qdrant://q:6333/docs"]
     assert run["outcome"] == "held" and run["counts"] == {"held": 2} and run["last_ok_at"] is None
-    body = client.get("/metrics").text
+    body = fresh_scrape(client)
     assert 'receiptdb_import_last_run_ok{source="qdrant://q:6333/docs",tenant="default"} 0.0' in body
     assert 'receiptdb_import_success_age_seconds{source="qdrant://q:6333/docs",tenant="default"}' in body
     queue = {"rederive_pending": 0, "rederive_oldest_seconds": 0.0}
@@ -282,7 +286,7 @@ def test_the_new_gauges_render(client):
     status = client.get("/v1/status", headers=H).json()["queues"]
     assert status["scanner_held_oldest_seconds"] == 0.0
     assert status["dsr"] == {"due": 0, "due_oldest_seconds": 0.0, "unreported": 0, "unreported_oldest_seconds": 0.0}
-    body = client.get("/metrics").text
+    body = fresh_scrape(client)
     for g in ("receiptdb_scanner_held_oldest_seconds", "receiptdb_dsr_requests_due_oldest_seconds",
               "receiptdb_dsr_requests_unreported_oldest_seconds"):
         assert f'{g}{{tenant="default"}} 0.0' in body
@@ -302,6 +306,7 @@ def test_the_dsr_gauges_are_computed_once_a_minute(client, monkeypatch):
     """FR-1: the sampler runs every 10 s, the DSR gauges' statement at most once a minute per ledger: their cost grows
     with the open requests and what they hold. Between computations the last values stand, in `create_app`'s
     `dsr_cache`; `/v1/status` computes them each time."""
+    client.app.state.metrics_sampler.stop()  # this test's refreshes only, under its clock
     import time as real_time
     import types
 
@@ -317,10 +322,11 @@ def test_the_dsr_gauges_are_computed_once_a_minute(client, monkeypatch):
 
     def scrape(after: float) -> str:
         offset[0] += after
+        client.app.state.metrics_sampler.refresh()
         return client.get("/metrics").text
 
     series = 'receiptdb_dsr_requests_unreported_oldest_seconds{tenant="default"}'
-    assert f"{series} 0.0" in scrape(0) and len(computed) == 1
+    assert f"{series} 0.0" in scrape(61) and len(computed) == 1
     led = Ledger.connect(schema=SCHEMA)
     led.conn.execute("INSERT INTO dsr_requests (request_id, subject, platform, deferred_at) "
                      "VALUES ('ot-1', 'person:rae', 'onetrust', now() - interval '1 hour')")

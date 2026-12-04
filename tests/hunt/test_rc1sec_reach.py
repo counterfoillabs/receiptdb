@@ -1,4 +1,4 @@
-"""The RC1 security review's second pass (2026-11-30, Fable; section GB of internal/findings.md, GB-22 on): what the
+"""The RC1 security review's second pass (2026-11-30, Fable; section GB of the findings register, GB-22 on): what the
 first pass didn't reach. `receiptdb.verify.verify_receipt`, `receiptdb/labels.py`, the file readers behind `receipt
 ingest` (Word, PowerPoint, PDF: external entities, entity expansion, a decompression bomb, and what the ingest does
 with a file it can't read or shouldn't), and the TypeScript client. RECEIPTDB_HUNT=1. A probe that passes holds; one

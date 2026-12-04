@@ -63,7 +63,7 @@ coverage = ["coverage[toml]>=7.17"]  # ci.yml: line coverage on the legs and the
 
 [project.urls]
 Homepage = "https://counterfoillabs.com"
-Documentation = "https://github.com/counterfoillabs/receiptdb/tree/main/docs"
+Documentation = "https://github.com/counterfoillabs/receiptdb/tree/v1.0.0-rc.1/docs"
 Source = "https://github.com/counterfoillabs/receiptdb"
 Issues = "https://github.com/counterfoillabs/receiptdb/issues"
 Changelog = "https://github.com/counterfoillabs/receiptdb/blob/main/CHANGELOG.md"
@@ -88,7 +88,7 @@ receiptdb = ["schema.sql"]
 "receiptdb.migrations" = ["*.sql", "README.md"]
 
 # uv.lock (M5-04, decision 66 (b)): one universal lock for Linux and macOS, installed with `uv sync --frozen` by the
-# Makefile and the images (CI from M5-04's piece 2). `make lock` updates it; `internal/development-notes.md` says how.
+# Makefile and the images (CI from M5-04's piece 2). `make lock` updates it.
 # Enterprise (ee/) is not in it: its dependencies are inside the server extra's closure, so it installs on top with
 # `uv pip install --no-deps` and the lock names no Enterprise package (tests/test_lockfile.py).
 [tool.uv]
@@ -112,7 +112,7 @@ explicit = true
 # A test that hangs fails at 120 s with its stack instead of holding a CI leg for an hour (M4-22, the process audit PA-3).
 timeout = 120
 markers = [
-    "timing: depends on a clock, a background thread or a pooler's release of a lock; the nightly job repeats these ten times in both pooler modes (internal/development-notes.md, Test rules)",
+    "timing: depends on a clock, a background thread or a pooler's release of a lock; the nightly job repeats these ten times in both pooler modes",
 ]
 
 

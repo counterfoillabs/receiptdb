@@ -1,9 +1,10 @@
 # The database failed over, or its standby is gone
 
-Four alerts: `ReceiptDBCommitsWaitingForStandby` (critical: writes are blocked), `ReceiptDBDirectDsnMismatch`
+Five alerts: `ReceiptDBCommitsWaitingForStandby` (critical: writes are blocked), `ReceiptDBDirectDsnMismatch`
 (critical: delivery and background work stopped or run against another database), `ReceiptDBSynchronousReplicationLost`
-(warning: a failover now can lose writes) and `ReceiptDBDatabaseNewIncarnation` (info: the database restarted, failed
-over or was restored). Found by its symptoms too: the log lines `commits are waiting for a synchronous standby`,
+(warning: a failover now can lose writes), `ReceiptDBDatabaseNewIncarnation` (info: the database restarted, failed
+over or was restored) and `ReceiptDBMetricsSampleStale` (warning: the metrics sampler, on the direct DSN, can't
+refresh). Found by its symptoms too: the log lines `commits are waiting for a synchronous standby`,
 `synchronous replication stopped`, `RECEIPTDB_DIRECT_DSN reaches a different database` or `RECEIPTDB_DIRECT_DSN fails
 while RECEIPTDB_DSN answers`, and `is a new incarnation`.
 
@@ -24,6 +25,10 @@ database every 15 seconds on a connection of its own, and each alert is one thin
   way. After a failover it still names the old primary (now a standby, or gone), or after a restore the old database,
   while the pooler followed: requests look healthy, but what uses the direct connection fails or reaches the wrong
   database.
+- **A stale metrics sample.** Each process samples its operational gauges on a direct connection of its own every
+  10 s while scraped, and a scrape serves the last sample; over 4 minutes behind
+  (`receiptdb_metrics_sample_overdue_seconds`), the samples fail (the log line
+  `sampling operational metrics failed` says why: most often the direct DSN, as above) or one hangs on a lock.
 - **A new incarnation.** The database's unlogged tables were emptied: a crash restart, a failover or a physical
   restore. The server rebuilds sealed search copies and forks the change feed by itself
   ([after a crash, failover or restore](../ops/postgres.md#after-a-crash-failover-or-restore)).
@@ -37,6 +42,7 @@ database every 15 seconds on a connection of its own, and each alert is one thin
 - Direct DSN mismatch: webhook delivery, the SIEM, lineage and answer-span exports, index builds and sealed-vector
   rebuilds stop, or run against another database (after a restore: one database's events delivered while another
   is served); a pod that restarts fails its schema setup.
+- A stale sample: the lag and queue gauges hold their old values, so the alerts on them can't fire while it lasts.
 - A new incarnation: after a failover, the three above; after a restore, the erasures since the backup's point.
 
 ## Confirm
@@ -98,6 +104,10 @@ Database
 …
 ok: every setting parses and the combinations work together
 ```
+
+**Stale sample.** Fix what the log line `sampling operational metrics failed` names (a direct DSN that doesn't
+follow: above). A sample that hangs shows in `pg_stat_activity` with `application_name` `receiptdb-metrics-sampler`
+and its `wait_event`: end what holds the lock it waits on. The age falls back under 10 s at the next sample, and the alert clears with it.
 
 **After a failover**, whatever woke you: check each of the above (a standby confirms, the direct DSN followed) and
 `GET /v1/status`. Requests in flight during it answered 503 and are safe to retry; the server reconnected by itself.

@@ -30,8 +30,9 @@ made of many small calls compare within a run, and batched or CPU-bound figures 
 index builds, cascades) compare across runs.
 
 **An HNSW index is required for production search.** Without one, search is exact and grows with the corpus.
-`receipt index build`, the Helm job, `RECEIPTDB_AUTO_INDEX=on` or `POST /v1/ann-index` builds it, concurrently with
-traffic; it picks `m=24, ef_construction=256, ef_search=400` at 500k vectors and above (`ef_construction=128` before
+`receipt index build`, the Helm job, the server by itself (`RECEIPTDB_AUTO_INDEX`, on by default) or `POST /v1/ann-index` builds it, concurrently with
+traffic; it picks `m=16, ef_construction=128, ef_search=100` below 500k vectors (`ef_construction=64` before 1.0.0:
+[ops/scaling.md](ops/scaling.md#the-search-index)) and `m=24, ef_construction=256, ef_search=400` at 500k vectors and above (`ef_construction=128` before
 2026-11-04, in the 1M figures below unless they say 256), and `/v1/status` reports whether it's there ([ops/scaling.md](ops/scaling.md#the-search-index)).
 
 ## The headline figures, re-measured
@@ -397,6 +398,26 @@ erasing; default Postgres and, on purpose, no HNSW index (`bench/results/2026-09
 | 274,011 | 0 | 80–82 MB | 10–17 | 51 → 892 ms | 1.63M |
 
 Memory and connections stay flat; latency rises with the data because, without an index, vector search is exact.
+
+The soak's settings are a profile (`python -m bench.soak --profile`). `gh13`, the default and `bench/run-all.sh`'s
+`soak` step, is the run above: `RECEIPTDB_AUTO_INDEX=off`, a 20-word vocabulary that puts every query word in about 46%
+of chunks, a retract on 15% of the load's iterations, and a corpus that grows all run. `steady` (the `soak-steady`
+step, on the tuned pass, only when `STEPS` names it) measures a bounded corpus at its steady state: 1M chunks preloaded
+and indexed before the load, then `RECEIPTDB_AUTO_INDEX=on`, 5,000 words drawn with Zipf weights from a fixed seed,
+with queries leaving out the dozen words in more than 10% of chunks, as stop words (a query word is in 1.7% of chunks
+on average, 0.5% at the median and 5.6% at the 90th percentile), retracts on 5% of iterations (about 3% of HTTP
+calls), and ingest held so the active chunks stay at the preloaded count (retract / 0.8 at the base, since erasure
+in time takes every document about a data subject, a fifth of them, moved each minute by the shortfall):
+
+    SOAK_MINUTES=1440 STEPS=soak-steady bench/run-all.sh tuned
+
+`results-soak.json` is written after every sample and records the settings, `shared_buffers`, the index's build and
+state, the active chunks and every row (retraction keeps a record and its vector, so the tables grow under a flat
+active corpus: that is the ledger's design, not a leak), autovacuum, checkpoints and wait events, free disk and, for each minute, p50 and p95 by operation (`by_op`: search, vector and hybrid
+apart, each kind of write, retract, relabel, erase, followups), of the calls that did their work, with 4xx, timeouts
+and errors counted beside them. A run is stopped, with what it measured kept, when the server exits, errors pass 1%
+of calls for three samples in a row, the index isn't ready 30 minutes after the corpus needs one, or the database's
+machine has under 10 GB free (or its free disk can't be read three samples in a row).
 
 ## Erasure under live load
 

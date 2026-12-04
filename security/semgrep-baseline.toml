@@ -178,11 +178,9 @@ expires = 2027-02-25
 at = [
     { path = "receiptdb/importers.py", match = "d6b93fba00a4f3f7" },  # line 832
     { path = "receiptdb/ingest.py", match = "2fe03c8bcf78033c" },  # line 138
-    { path = "receiptdb/ledger.py", match = "bbb3776c6fe08c3a" },  # line 1481
     { path = "receiptdb/ledger.py", match = "d50e42fe3015136c" },  # line 1492
     { path = "receiptdb/ledger.py", match = "1d31f02ec24e12a6" },  # line 1495
     { path = "receiptdb/ledger.py", match = "fc8a8c4ba24223d3" },  # line 1499
-    { path = "receiptdb/ledger.py", match = "6e33e49ff52e3583" },  # line 1504
     { path = "receiptdb/ledger.py", match = "72eb2a4e60c12229" },  # line 1525
     { path = "receiptdb/ledger.py", match = "ba49c095c47adea5" },  # line 1592
     { path = "receiptdb/ledger.py", match = "2768590f5539546f" },  # line 2080
@@ -216,7 +214,7 @@ at = [
 [[accept]]
 rule = "local.psycopg-execute-built-sql"
 severity = "ERROR"
-reason = "Filter, ordering and paging fragments are built from string literals in the method's own code (the access policy's clauses, the cascade's seed queries, the label columns); every caller-supplied value is a bound parameter and no caller-supplied text enters the statement."
+reason = "Filter, ordering and paging fragments are built from string literals in the method's own code (the access policy's clauses, the cascade's seed queries, the label columns, a table's column list from receiptdb.columns); every caller-supplied value is a bound parameter and no caller-supplied text enters the statement."
 accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
 date = 2026-11-27
 expires = 2027-02-25
@@ -228,9 +226,8 @@ at = [
     { path = "receiptdb/ledger.py", match = "942df95fd5a27b75" },  # line 4628
     { path = "receiptdb/ledger.py", match = "260f2082e6c79f67" },  # line 3390
     { path = "receiptdb/ledger.py", match = "89389f1ef0fcd734" },  # line 3708
-    { path = "receiptdb/ledger.py", match = "2188980ef89f41ec" },  # line 5305
-    { path = "receiptdb/ledger.py", match = "ff3626833839cb3d" },  # line 5352
-    { path = "receiptdb/ledger.py", match = "f41c534e18c08eb4" },  # line 3976
+    { path = "receiptdb/ledger.py", match = "ca3e3e1f9f7cf758" },  # line 6273 (_with_settings: settings and filter-first search in one message, values bound by psycopg on the client)
+    { path = "receiptdb/ledger.py", match = "b0df4338682b01bb" },  # line 5599 (get by prefix; GK-1: the records columns)
     { path = "receiptdb/ledger.py", match = "dc07a0fe040dbf3a" },  # line 4154
     { path = "receiptdb/ledger.py", match = "7b4559eb9e4885c2" },  # line 4164
     { path = "receiptdb/ledger.py", match = "a29718ee5fbc4cf1" },  # line 4311
@@ -249,16 +246,16 @@ at = [
     { path = "receiptdb/ledger.py", match = "c6b69ac48607301d" },  # line 5330
     { path = "receiptdb/ledger.py", match = "55321ef017684dc8" },  # line 5458
     { path = "receiptdb/ledger.py", match = "e818e8586b981f82" },  # line 5475
-    { path = "receiptdb/ledger.py", match = "0be5b25753db391d" },  # line 5539
-    { path = "receiptdb/ledger.py", match = "d11a0c1a37182b5f" },  # line 5640
+    { path = "receiptdb/ledger.py", match = "82d9237ec6a07133" },  # line 7396 (a subject's records; GK-1)
+    { path = "receiptdb/ledger.py", match = "89b07a1e53015290" },  # line 7509 (retention requirements; GK-1)
     { path = "receiptdb/ledger.py", match = "72f29a10e8277f72" },  # line 5778
-    { path = "receiptdb/ledger.py", match = "1a3b553ec7cce54c" },  # line 5942
+    { path = "receiptdb/ledger.py", match = "81fe12895d9b9da7" },  # line 7839 (holds; GK-1)
     { path = "receiptdb/ledger.py", match = "f067b659ca478b0b" },  # line 6707
     { path = "receiptdb/ledger.py", match = "d999ae5ae4263c66" },  # line 6959
     { path = "receiptdb/ledger.py", match = "c3e59117f27c9d7b" },  # line 9145
-    { path = "receiptdb/ledger.py", match = "7a89357e71436a86" },  # line 8889 (list_records; moved, _open_read)
+    { path = "receiptdb/ledger.py", match = "7700075123f41624" },  # line 9586 (list_records; GK-1: the records columns)
     { path = "receiptdb/ledger.py", match = "f2f3d27f83460843" },  # line 7427
-    { path = "receiptdb/ledger.py", match = "518ec58f07a9d3c7" },  # line 8936 (list_readable; moved, _open_read)
+    { path = "receiptdb/ledger.py", match = "481bacc264706ef3" },  # line 9633 (list_readable; GK-1)
     { path = "receiptdb/ledger.py", match = "a8423b705942d13c" },  # line 7456
     { path = "receiptdb/memory.py", match = "e831b092ad248f37" },  # line 342
 ]
@@ -271,7 +268,5 @@ accepted_by = "Counterfoil Labs (Joel Jacobson, 2026-11-27)"
 date = 2026-11-27
 expires = 2027-02-25
 at = [
-    { path = "receiptdb/ledger.py", match = "112b2a64a7877a87" },  # line 3537
-    { path = "receiptdb/ledger.py", match = "112b2a64a7877a87" },  # line 3566
     { path = "receiptdb/verify.py", match = "7c4e952b10700b7b" },  # line 176
 ]

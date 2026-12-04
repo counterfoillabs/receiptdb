@@ -6,8 +6,12 @@ log line `building the search index in schema … failed`, or `building the … 
 ## What it means
 
 Past about 5,000 vectors of a model, ReceiptDB searches through an HNSW index (pgvector). The server builds it in
-the background when asked (`POST /v1/ann-index`, or `RECEIPTDB_AUTO_INDEX=on`), and once per start; the chart's index
-Job runs `receipt index build`. A build that fails leaves no index and is not retried until the next start or command.
+the background by itself (`RECEIPTDB_AUTO_INDEX`, on by default) and when asked (`POST /v1/ann-index`); the chart's
+index Job runs `receipt index build`. Every one of them takes the database's build turn first, so one builds at a
+time in the database: `receipt index build` says when it waits for another, and a server's waiting ledgers read
+`ann_index.queued`; a server whose builder can't connect says so in `ann_index.builder_failure`. A build that fails leaves no index; the server tries again a minute later at the
+earliest, then two, four and so on up to about an hour, and `/v1/status` shows the failure and the next try
+(`ann_index.last_failure`; its `error` text to the deployment's callers). With `RECEIPTDB_AUTO_INDEX=off` it is not retried until the next start or command.
 
 ## What is at risk
 
@@ -34,7 +38,7 @@ build it:
 <!-- drill: fix -->
 ```console
 $ receipt index build
-receipt: built the hash-bow@v1 index over 5000 vectors in 0 s (m=16, ef_construction=64)
+receipt: built the hash-bow@v1 index over 5000 vectors in 0 s (m=16, ef_construction=128)
 ```
 
 Cleared when the status says ready:

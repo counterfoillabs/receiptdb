@@ -271,14 +271,21 @@ def _attempt(conn: psycopg.Connection, outer: bool, what: str, label: str, body)
                 if not outer:
                     conn.execute(f"SET LOCAL lock_timeout = '{int(LOCK_TRY * 1000)}ms'")
                 return body()
-        except psycopg.errors.LockNotAvailable:
+        except (psycopg.errors.LockNotAvailable, psycopg.errors.DeadlockDetected) as e:
+            # A deadlock is a lock wait too (GH-12's review): Postgres ended this step to break one, and the step,
+            # rolled back whole, gives way and tries again as after a timeout, rather than failing the upgrade.
             if outer:
                 raise
             tries += 1
             with conn.transaction():
                 holder = _blocker(conn)
-            log.warning("%s: %s waited %.0f s for a lock and gave way, so the reads and writes queued behind it ran "
-                        "(try %d); it waited for %s; trying again in %.1f s", what, label, LOCK_TRY, tries, holder, delay)
+            if isinstance(e, psycopg.errors.DeadlockDetected):
+                log.warning("%s: %s was ended by PostgreSQL to break a deadlock and rolled back (try %d); trying again "
+                            "in %.1f s", what, label, tries, delay)
+            else:
+                log.warning("%s: %s waited %.0f s for a lock and gave way, so the reads and writes queued behind it "
+                            "ran (try %d); it waited for %s; trying again in %.1f s", what, label, LOCK_TRY, tries,
+                            holder, delay)
             time.sleep(delay)
             delay = min(delay * 2, RETRY_MAX)
 

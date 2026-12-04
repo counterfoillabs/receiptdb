@@ -85,6 +85,7 @@ def both(a: Condition, b: Condition) -> Condition:
 
 IMAGE_TEST = "tests/test_lockfile.py::test_check_image_lock_passes_against_a_built_image"
 REAL_PII = "tests/test_pii.py::test_the_corpus_with_the_real_model"
+TINY_MODEL = "tests/test_scanners.py::test_prompt_guard_segments_with_a_real_tokenizer_and_model"  # tests/models.py
 SK_MISSING = "could not import 'semantic_kernel': No module named 'semantic_kernel'"  # pytest.importorskip's, exactly
 
 ALLOWED: tuple[Allowed, ...] = (
@@ -108,6 +109,9 @@ ALLOWED: tuple[Allowed, ...] = (
                       "(make test-ha)", not_one("RECEIPTDB_HA_TESTS")),
     Allowed("opt-in", "opt-in (RECEIPTDB_ZAP_PLANTED=1, Docker): runs the real ZAP image for a few minutes",
             not_one("RECEIPTDB_ZAP_PLANTED")),
+    # GH-6: CI's Postgres doesn't preload pg_stat_statements; the test starts one that does (Fable's review of #324)
+    Allowed("opt-in", "starts a Postgres that preloads pg_stat_statements: RECEIPTDB_STATEMENTS_TESTS=1",
+            not_one("RECEIPTDB_STATEMENTS_TESTS")),
     Allowed("opt-in", "builds the Community image: set RECEIPTDB_IMAGE_TESTS=1, or RECEIPTDB_TEST_IMAGE to a built one",
             both(not_one("RECEIPTDB_IMAGE_TESTS"), empty("RECEIPTDB_TEST_IMAGE"))),  # the docker job builds it (ET-1)
     Allowed("opt-in", "no Langfuse (RECEIPTDB_TEST_LANGFUSE_URL; docs/ops/integrations.md)",
@@ -145,7 +149,7 @@ ALLOWED: tuple[Allowed, ...] = (
     Allowed("platform", "CPU affinity is Linux's", both(node("tests/test_pinning.py"), off_linux)),  # M5-41's pinning
     # external: the one network-dependent allowance (a Hugging Face download; its outage must not fail a leg). A second
     # one is a review question.
-    Allowed("external", "the tiny test model isn't reachable", always),
+    Allowed("external", "the tiny test model isn't reachable: ", node(TINY_MODEL), prefix=True),  # its why follows
     # export: the Community export's absences, each only where the thing is absent
     Allowed("export", "no ee/ in this tree (the Community export)", absent("ee")),
     Allowed("export", "could not import 'receiptdb_ee'", absent("ee"), prefix=True),
@@ -168,7 +172,7 @@ ALLOWED: tuple[Allowed, ...] = (
     Allowed("export", "no ee/ here (the Community export)", absent("ee")),  # tests/test_reference.py
     Allowed("export", "the export's rule isn't in this tree (the Community export runs it as it builds)",
             absent("scripts/export_checks.py")),  # tests/test_openapi_ids.py
-    Allowed("export", "the 0.4 -> 0.5 window's notes are internal (internal/upgrading-history.md), not in this tree",
+    Allowed("export", "the 0.4 -> 0.5 window's notes are internal, not in this tree",
             absent("internal")),  # tests/test_rolling_upgrade.py
     # The 0.x releases' trees: the public repository's history starts at 1.0.0-rc.1 (decision 27: nothing owed to 0.x
     # installs), so the upgrade-from-release tests run in the private tree alone (tests/releases.py)

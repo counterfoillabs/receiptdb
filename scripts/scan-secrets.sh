@@ -22,7 +22,7 @@ COMMON=$(cd "$(git rev-parse --git-common-dir)" && pwd)
 # still fails the check below, and one with nothing to read can't (PR #143's and #144's merges, 2026-11-01).
 # The gap this leaves: an archive is a binary patch, which gitleaks skips at its default --max-archive-depth 0 and this
 # count now skips with it, so a commit adding only a .gz (bench/results/ commits them) passes as nothing to read, where
-# rev-list's count refused it; a key inside one isn't found here (internal/findings.md EZ-11, the follow-up).
+# rev-list's count refused it; a key inside one isn't found here (finding EZ-11's follow-up).
 # `want` reads the runner's git config and gitleaks' git runs with none; a config that changes the patch (renames,
 # colour, an external diff) can only make the counts differ, which refuses; --no-color and --no-ext-diff turn off two.
 want=$(git log -p -U0 --no-color --no-ext-diff --format=$'\x01%H' "$RANGE" --diff-merges=first-parent | awk '

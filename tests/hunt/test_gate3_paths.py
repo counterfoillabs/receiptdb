@@ -1,5 +1,5 @@
 """The 0.6 milestone gate (2026-10-05): access and principal-construction probes over what 0.6 added. Each test
-either passes (a probe that held) or demonstrates a finding recorded in `internal/findings.md`, section AV; the
+either passes (a probe that held) or demonstrates a finding recorded in the findings register, section AV; the
 docstring says which. RECEIPTDB_HUNT=1 to run."""
 
 import json

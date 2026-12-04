@@ -64,6 +64,9 @@ GATE = Counter("receiptdb_gate_requests_total",
 REDERIVE_PENDING = Gauge("receiptdb_rederive_queue_pending", "Derivatives waiting to be rebuilt", ["tenant"], registry=REGISTRY)
 REDERIVE_OLDEST = Gauge("receiptdb_rederive_queue_oldest_seconds", "Age of the oldest pending re-derivation", ["tenant"],
                         registry=REGISTRY)
+SEARCH_RETIRE_HELD = Gauge("receiptdb_search_retire_held_seconds",
+                           "How long a ledger's search retirement has waited on a transaction left open (0: not waiting)",
+                           ["tenant"], registry=REGISTRY)
 VECTORS_KEPT_OUT = Gauge("receiptdb_sealed_vectors_kept_out",
                          "Sealed vectors the last rebuild kept out of search because it couldn't open them (a key the "
                          "key store doesn't hold, or a copy that doesn't decrypt); added back at a start once they open",
@@ -216,9 +219,13 @@ ONETRUST_PASSES = Counter("receiptdb_onetrust_polls_total", "OneTrust polls this
 ONETRUST_SUBTASKS = Counter("receiptdb_onetrust_subtasks_total", "OneTrust subtasks this process handled: completed, "
                             "deferred (records held), failed (marked FAILED), rejected (OneTrust refused the result), "
                             "errored (a ledger's part failed)", ["outcome"], registry=REGISTRY)
+CHAIN_SWEPT = Counter("receiptdb_chain_sweep_chained_total", "Events the Enterprise chainer's slow sweep chained: a "
+                      "round run in a ledger its probe didn't find due (every ledger gets one every five minutes). "
+                      "Nothing but events that committed during a pass; more says the probe missed them",
+                      registry=REGISTRY)
 BACKGROUND_FAILURES = Counter("receiptdb_background_failures_total", "Background work that failed in one ledger and is "
                               "tried again: preparing it (prepare), chaining its events (chain), building its search "
-                              "index (index)", ["tenant", "task"], registry=REGISTRY)
+                              "index (index), taking retired records out of what search reads (search_retirement)", ["tenant", "task"], registry=REGISTRY)
 INCARNATIONS = Counter("receiptdb_database_incarnations_total", "New database incarnations this process saw (a crash "
                        "restart, failover or physical restore emptied the unlogged tables), each followed by the "
                        "rebuild of every sealed ledger's search copy", registry=REGISTRY)
@@ -255,6 +262,18 @@ RECHECK_REQUEST_SECONDS = Histogram("receiptdb_recheck_request_seconds", "The ti
 RECHECK_QUEUE_SECONDS = Histogram("receiptdb_recheck_queue_seconds", "How long a source read of the live recheck waited "
                                   "for a free slot (RECEIPTDB_RECHECK_CONCURRENCY); the wait counts against the deadline",
                                   buckets=(.001, .005, .01, .05, .1, .25, .5, 1, 2), registry=REGISTRY)
+METRICS_SAMPLE_AGE = Gauge("receiptdb_metrics_sample_age_seconds", "Age of the operational sample this scrape was "
+                           "served (the ledgers' queues, lags and connector series): a thread takes it every 10 s while "
+                           "the process is scraped, and the scrape never queries the database; -1 before the first "
+                           "sample after a start", registry=REGISTRY)
+METRICS_SAMPLE_AGE.set(-1)
+METRICS_SAMPLE_OVERDUE = Gauge("receiptdb_metrics_sample_overdue_seconds", "How far the operational sampler furthest "
+                               "behind its 10 s timer is, among this process and the other workers behind its `receipt "
+                               "serve` address, while scraped: 0 while they keep up, and on the first scrape after an "
+                               "idle spell; it grows while one's samples fail or one hangs", registry=REGISTRY)
+METRICS_SAMPLE_FAILURES = Counter("receiptdb_metrics_sample_failures_total", "Operational samples that failed (the "
+                                  "database unreachable, a ledger's statement raising): the last sample is served on, "
+                                  "and ages", registry=REGISTRY)
 BUILD = Gauge("receiptdb_build_info", "Build information", ["version"], registry=REGISTRY)
 BUILD.labels(__version__).set(1)
 
@@ -303,6 +322,18 @@ def observe_database_watch(state: dict) -> None:
     if state.get("waiting") is not None:
         COMMITS_WAITING.set(state["waiting"])
     DIRECT_DSN_MATCHES.set(state.get("direct", -1))
+    _STATEMENTS_COLLECTOR.deallocations = state.get("statements_deallocations")
+
+
+def observe_search_retire_held(tenant: str, seconds: float) -> None:
+    SEARCH_RETIRE_HELD.labels(tenant).set(seconds)
+
+
+def forget_search_retire_held(tenant: str) -> None:
+    try:
+        SEARCH_RETIRE_HELD.remove(tenant)
+    except KeyError:  # never set for it
+        pass
 
 
 def observe_gate(outcome: str) -> None:
@@ -373,6 +404,10 @@ def observe_key_store_behind(schema: str, missing: int) -> None:
 
 def observe_candidate(status: str, n: int = 1) -> None:
     PII_CANDIDATES.labels(status).inc(n)
+
+
+def observe_chain_swept(n: int) -> None:
+    CHAIN_SWEPT.inc(n)
 
 
 def observe_background_failure(task: str, tenant: str | None) -> None:
@@ -453,6 +488,28 @@ _AUTHZ_COLLECTOR = _AuthzCollector()
 REGISTRY.register(_AUTHZ_COLLECTOR)
 
 
+class _StatementsCollector:
+    """`pg_stat_statements`' deallocation passes (GH-6) as a counter, `receiptdb_statements_deallocations_total`: the
+    server's count since the extension's last reset, as the database watch last read it; absent without the extension
+    in this database."""
+
+    def __init__(self):
+        self.deallocations: int | None = None
+
+    def collect(self):
+        if self.deallocations is not None:
+            yield CounterMetricFamily("receiptdb_statements_deallocations", "pg_stat_statements' deallocation passes "
+                                      "since its last reset (pg_stat_statements_info.dealloc); each drops about 5% of "
+                                      "pg_stat_statements.max. For the whole database server, not this database, and "
+                                      "the same in every process; read by the server's database watch once a minute. "
+                                      "Rising, pg_stat_statements.max is too small (each tenant's statements are "
+                                      "entries of their own)", value=self.deallocations)
+
+
+_STATEMENTS_COLLECTOR = _StatementsCollector()
+REGISTRY.register(_STATEMENTS_COLLECTOR)
+
+
 _CONNECTOR_GAUGES = (CONNECTOR_SUCCESS_AGE, CONNECTOR_INTERVAL, CONNECTOR_OK, CONNECTOR_CURSOR_AGE, CONNECTOR_LAPSES,
                      CONNECTOR_DIRTY, CONNECTOR_PARKED, CONNECTOR_DIRTY_OLDEST, CONNECTOR_FULL_EVERY, CONNECTOR_FULL_AGE, AUTHZ_MISSING,
                      CONNECTOR_FEED_CAPPED, CONNECTOR_FEED_MISSED)
@@ -488,8 +545,8 @@ def _forget_connector(tenant: str, name: str) -> None:
 def render(pool=None, sample=None) -> tuple[bytes, str]:
     """`sample()` (the server) returns {"queues": {tenant_label: Ledger.operational_stats()},
     "webhooks": Scheduler.describe() or None, "onetrust": onetrust.status() or None, "not_ready": [tenant names],
-    "queued": ledgers waiting to be prepared}, so
-    scrape-time gauges reflect the database and the scheduler."""
+    "queued": ledgers waiting to be prepared, "sample_age": seconds since the database part was sampled, None before
+    the first}, so scrape-time gauges reflect the database and the scheduler."""
     if pool is not None:
         stats = pool.get_stats()
         _POOL_COLLECTOR.stats = stats
@@ -498,6 +555,10 @@ def render(pool=None, sample=None) -> tuple[bytes, str]:
         POOL.labels("waiting").set(stats.get("requests_waiting", 0))
     if sample is not None:
         sampled = sample()
+        if "sample_age" in sampled:
+            METRICS_SAMPLE_AGE.set(-1 if sampled["sample_age"] is None else sampled["sample_age"])
+        if sampled.get("sample_overdue") is not None:
+            METRICS_SAMPLE_OVERDUE.set(sampled["sample_overdue"])
         if (ot := sampled.get("onetrust")) is not None and ot["success_age_seconds"] is not None:
             ONETRUST_SUCCESS_AGE.set(ot["success_age_seconds"])
             ONETRUST_INTERVAL.set(ot["interval_seconds"])

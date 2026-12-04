@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Known vulnerabilities in the locked dependencies (roadmap M5-04 piece 3; `internal/roadmap/m5-04-design.md` section 4).
+"""Known vulnerabilities in the locked dependencies (roadmap M5-04 piece 3; its design notes, section 4).
 
     scripts/audit-deps.py            # audit both sets; exit 1 on a blocking finding
     scripts/audit-deps.py --json out.json

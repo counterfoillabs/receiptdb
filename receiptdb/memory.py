@@ -24,6 +24,9 @@ import uuid
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from psycopg import sql
+
+from .columns import RECORDS_SQL
 from .embedders import Embedder
 from .labels import _clauses, may_send, source_labels, tighten, user_principal
 from .ledger import (UNOPENED_REASONS, AccessDenied, EgressError, Ledger, NotFoundError, Policy, ReceiptError, _acl_where,
@@ -438,7 +441,8 @@ class ReceiptMemory:
             chain.insert(0, prev)
         while len(chain) < 1000:  # walk forward to the latest version (bounded: metadata can be written by clients)
             nxt = self.ledger._open_row(self.ledger.conn.execute(
-                "SELECT * FROM records WHERE kind = 'memory' AND meta->>'supersedes' = %s", (chain[-1]["id"],)
+                sql.SQL("SELECT {} FROM records WHERE kind = 'memory' AND meta->>'supersedes' = %s").format(RECORDS_SQL),
+                (chain[-1]["id"],)
             ).fetchone())
             if not nxt or nxt["id"] in seen:
                 break

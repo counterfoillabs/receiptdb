@@ -123,8 +123,10 @@ migrate:
 
 # After every install and upgrade, a Job runs `receipt index build --all-tenants`: the search index
 # (HNSW) for every ledger that has outgrown exact search. It runs concurrently with traffic; on a
-# fresh install there's nothing to index yet and it finishes at once. Turn it off if you build the
-# index yourself, or run the API with RECEIPTDB_AUTO_INDEX=on instead (docs/ops/scaling.md).
+# fresh install there's nothing to index yet and it finishes at once. The API builds a missing index
+# by itself too (RECEIPTDB_AUTO_INDEX, on by default): one build per model runs at a time across both,
+# the other reports `building`. Turn the Job off to leave it to the API, or set RECEIPTDB_AUTO_INDEX=off
+# (env) to build only here and with `receipt index build` (docs/ops/scaling.md).
 indexJob:
   enabled: true
   resources: {requests: {cpu: 250m, memory: 256Mi}}   # the build itself runs in Postgres
@@ -136,6 +138,8 @@ indexJob:
   # millions of vectors (minutes per million, docs/benchmarks.md). It is for a Job that hangs, not a limit to build
   # within: stopping the Job stops the client, and PostgreSQL may carry a build already running to its end, so raise it
   # (or set 0, no deadline) where a first build needs longer. The next upgrade's Job, under its own name, is unaffected.
+  # The Job's build waits its turn behind a server's build running at the time (one build at a time in the database:
+  # docs/ops/scaling.md), and that wait counts within this deadline.
   activeDeadlineSeconds: 21600
 
 # Every day a CronJob runs `receipt retention --complete-only --all-tenants`: it completes the erasures a legal hold or

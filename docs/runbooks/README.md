@@ -20,7 +20,7 @@ recheck, the chain, the key store, Vault and a licence in grace) come with Enter
 | `ReceiptDBScannerHolds` | [quarantine](quarantine.md) |
 | `ReceiptDBDsrDue`, `ReceiptDBDsrUnreported` | [dsr-deferred](dsr-deferred.md) |
 | `ReceiptDBRederiveBacklog` | [rederive](rederive.md) |
-| `ReceiptDBCommitsWaitingForStandby`, `ReceiptDBDirectDsnMismatch`, `ReceiptDBSynchronousReplicationLost`, `ReceiptDBDatabaseNewIncarnation` | [database-failover](database-failover.md) |
+| `ReceiptDBCommitsWaitingForStandby`, `ReceiptDBDirectDsnMismatch`, `ReceiptDBSynchronousReplicationLost`, `ReceiptDBDatabaseNewIncarnation`, `ReceiptDBMetricsSampleStale` | [database-failover](database-failover.md) |
 
 ## By symptom
 
@@ -29,7 +29,7 @@ What you saw, as ReceiptDB writes it:
 | You saw | Page |
 |---|---|
 | `the upgrade stopped:`, an API pod in `Init:Error`, `helm upgrade --wait` timing out | [failed-migration](failed-migration.md) |
-| `commits are waiting for a synchronous standby`, `synchronous replication stopped`, `RECEIPTDB_DIRECT_DSN reaches a different database`, `RECEIPTDB_DIRECT_DSN fails while RECEIPTDB_DSN answers`, `is a new incarnation` | [database-failover](database-failover.md) |
+| `commits are waiting for a synchronous standby`, `synchronous replication stopped`, `RECEIPTDB_DIRECT_DSN reaches a different database`, `RECEIPTDB_DIRECT_DSN fails while RECEIPTDB_DSN answers`, `is a new incarnation`, `sampling operational metrics failed` | [database-failover](database-failover.md) |
 | `the database is read-only`, `session is read-only`, `/ready` 503 on every replica | [read-only-database](read-only-database.md) |
 | `goes through a transaction-mode pooler`, `RECEIPTDB_POOLER=transaction needs RECEIPTDB_DIRECT_DSN` | [transaction-pooler](transaction-pooler.md) |
 | `CascadeTimeout`, `exceeded the cascade ceiling`, `CascadeContention`, `CascadeBusy`, `waiting for a cascade slot`, `Busy`, `waited too long for a lock`, `records changed so far` | [cascade](cascade.md) |
