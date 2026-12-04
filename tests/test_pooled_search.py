@@ -366,6 +366,7 @@ def test_a_connection_without_the_guard_keeps_the_explicit_transaction(corpus):
 def test_a_traced_statement_on_an_armed_connection_spans_its_round_trip(corpus):
     """Tracing's cursor sits over the guard (`pool_cursor_class`): an armed statement's span holds the pipeline's round
     trip and its error, not only the queueing (Fable's read of #245, finding 4)."""
+    pytest.importorskip("opentelemetry.sdk")
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
     exporter = InMemorySpanExporter()
     assert tracing.configure(exporter=exporter)

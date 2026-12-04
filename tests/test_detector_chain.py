@@ -348,7 +348,7 @@ def haystack_store(led, **kw):
 
 
 def test_an_injection_through_haystack_holds_its_document_only(led, caplog):
-    from haystack import Document
+    Document = pytest.importorskip("haystack").Document
     from receiptdb.integrations._sources import HeldDocumentError
     store = haystack_store(led)
     store.write_documents([Document(id="fine", content=CLEAN, embedding=VEC)])
@@ -373,7 +373,7 @@ def test_an_injection_through_haystack_holds_its_document_only(led, caplog):
 
 
 def test_an_email_through_haystack_labels_the_document_and_its_promotion_reaches_it_alone(led):
-    from haystack import Document
+    Document = pytest.importorskip("haystack").Document
     store = haystack_store(led)
     store.write_documents([Document(id="mail", content=EMAIL, embedding=VEC),
                            Document(id="other", content=CLEAN, embedding=VEC)])
@@ -397,7 +397,7 @@ def test_an_email_through_haystack_labels_the_document_and_its_promotion_reaches
 
 
 def test_a_dismissal_by_id_clears_the_documents_pii(led):
-    from haystack import Document
+    Document = pytest.importorskip("haystack").Document
     store = haystack_store(led)
     store.write_documents([Document(id="mail", content=EMAIL, embedding=VEC)])
     (part,) = led.list_records(kind="part")
@@ -444,7 +444,7 @@ def test_langchain_without_replace_sources_holds_the_reference(led):
 
 def test_a_documents_own_flag_holds_it_under_a_reference_held_by_hand(led):
     # CG-1: the part's own hold wins over the one it inherits, so a release of the reference doesn't serve it.
-    from haystack import Document
+    Document = pytest.importorskip("haystack").Document
     from receiptdb.integrations._sources import HeldDocumentError
     store = haystack_store(led)
     store.write_documents([Document(id="fine", content=CLEAN, embedding=VEC)])
@@ -604,7 +604,7 @@ class _Joined:
 
 
 def test_pii_scan_reaches_documents_written_before_the_detector(led):
-    from haystack import Document
+    Document = pytest.importorskip("haystack").Document
     store = haystack_store(led)
     led.detect = False
     store.write_documents([Document(id="mail", content=EMAIL, embedding=VEC),
@@ -622,7 +622,7 @@ def test_pii_scan_reaches_documents_written_before_the_detector(led):
 
 
 def test_rescreen_and_the_next_write_reach_a_document_held_for_an_error(led):
-    from haystack import Document
+    Document = pytest.importorskip("haystack").Document
     state = {"down": True}
 
     def flaky(texts):
@@ -685,7 +685,7 @@ def test_a_cascade_inside_a_callers_transaction_leaves_its_timeout_as_it_was(led
 
 
 def test_the_log_names_the_document_and_carries_no_text(led):
-    from haystack import Document
+    Document = pytest.importorskip("haystack").Document
     store = haystack_store(led, source_labels={"wiki://store": {**L, "subjects": ["person:owner@example.com"]}})
     store.write_documents([Document(id="bad", content=POISON, embedding=VEC),
                            Document(id="mail", content=EMAIL, embedding=VEC)])
