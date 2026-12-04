@@ -40,7 +40,7 @@ places: each release is checked the same way with its own tag (for 1.0.0, `1.0.0
 The command exits 0 and prints the verified signature's details when the image was signed by that workflow for that
 tag. It fails if the image is unsigned, was changed after signing, or was signed by any other repository, workflow or
 tag. To pin what you deploy, use the digest it verified (`ghcr.io/counterfoillabs/receiptdb@sha256:...`) in place of
-the tag; in the Helm chart, that is `image.digest` ([ops/helm.md](ops/helm.md)).
+the tag; in the Helm chart, that is `image.digest` ([ops/deploy.md](ops/deploy.md#kubernetes-helm)).
 
 **Any 1.x release.** To accept every release of the 1.x line from the release workflow, for example in a deployment
 pipeline, match the identity with a pattern instead:
@@ -84,7 +84,7 @@ for an image, `helm pull` for the chart). Don't open a public issue.
 **ReceiptDB Enterprise's image, `ghcr.io/counterfoillabs/receiptdb-ee`, is not signed.** It is built by a separate
 release workflow that doesn't sign, so `cosign verify` reports it as unsigned, and an admission policy that requires
 the identity above refuses it. Where such a policy runs, exempt that one image by name, and pin it by digest
-(`image.digest`, [ops/helm.md](ops/helm.md)) so every pod runs the image you pulled through your registry credentials.
+(`image.digest`, [ops/deploy.md](ops/deploy.md#kubernetes-helm)) so every pod runs the image you pulled through your registry credentials.
 The Helm chart that installs Enterprise is the Community chart, signed as above.
 
 ## The Python package

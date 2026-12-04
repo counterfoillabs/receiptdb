@@ -5,7 +5,7 @@ the rolling-upgrade window, and what a release asks of you.
 
 Releases are `vX.Y.Z` tags, on PyPI and as images; 1.0.0 is the first supported release, preceded by release candidates
 ([releases.md](../releases.md)). Read the release's section of [CHANGELOG.md](../../CHANGELOG.md) first: from
-1.0.0 a minor release adds and deprecates but doesn't break a stable thing ([versioning](../versioning.md)), and a
+1.0.0 a minor release adds and deprecates but doesn't break a stable thing ([versioning](../stability.md#versioning-and-deprecation)), and a
 release that asks something of an operator has its own section under [release notes for operators](#release-notes-for-operators)
 at the end of this page. No supported release has one yet (1.0.0 is the first); the sections there now are for coming
 to 1.0.0 from a release candidate or a preview.
@@ -84,7 +84,7 @@ If you use ReceiptDB Enterprise, upgrade it to the same version.
 - **The startup probe doesn't time the migrations in the Helm chart.** They run in the init container, which no probe
   watches; the rollout waits for them, so allow for the longest in `helm upgrade --timeout` and the Deployment's
   `progressDeadlineSeconds`. The search index Job the chart starts at each upgrade isn't waited for: a long index
-  build doesn't count against the timeout ([helm.md](helm.md)). Elsewhere (`migrate.initContainer: false`, your own manifests), run `receipt migrate` as a
+  build doesn't count against the timeout ([the Helm chart](deploy.md#kubernetes-helm)). Elsewhere (`migrate.initContainer: false`, your own manifests), run `receipt migrate` as a
   step before the rollout: a start that upgrades the schema itself runs under the startup probe (ten minutes in the
   chart), and a migration longer than that is killed and starts again with the next pod.
 - **A start compares the recorded schema with the code's in one query**: the database's recorded schema version and
@@ -95,7 +95,7 @@ If you use ReceiptDB Enterprise, upgrade it to the same version.
 - **Tenants (Enterprise) are upgraded by `receipt migrate` and at the server's start, whatever the licence includes**,
   and a tenant's schema is also upgraded when something opens it with `init_schema()`
   (`Ledger.connect(schema=<the tenant's schema>).init_schema()`; `receipt index build --all-tenants` doesn't upgrade one).
-- **The schema version is recorded.** `GET /v1/status` shows it as `schema_version` (42 in 1.0), and `receipt migrate`
+- **The schema version is recorded.** `GET /v1/status` shows it as `schema_version` (43 in 1.0), and `receipt migrate`
   reports the version it reached.
 - **Downgrading isn't supported.** An older ReceiptDB refuses to start against a newer schema
   (`SchemaTooNewError`). To go back, restore the backup you took before upgrading.
@@ -206,7 +206,7 @@ that outage is not an option, replace the 1.0.0-rc.1 replicas straight after `re
 them for long; a restarted one doesn't come back (it refuses the newer schema). From 1.0.0-rc.2 on, the window is open
 again.
 
-**The migrations' locks.** Migrations 0037 to 0042 run, each a transaction of its own that takes one lock on one table
+**The migrations' locks.** Migrations 0037 to 0043 run, each a transaction of its own that takes one lock on one table
 first, so none upgrades a lock it holds:
 
 - **0037** (the change feed's positions never restart after an archive of every event) adds two triggers on `events`:
@@ -224,6 +224,11 @@ first, so none upgrades a lock it holds:
 - **0042** builds an index of the records that can hold a hash under a SHARE lock on `records`, about 0.65 s per
   million records: reads go on, writes wait. In return, the first start after `RECEIPTDB_SUBJECT_SECRET` is set, or
   after a rotation, finds the stored hashes to convert on that index instead of reading every record.
+- **0043** (point-in-time keyword search counts every passage) takes two locks, `records` first: creating its
+  trigger takes a SHARE ROW EXCLUSIVE lock on `records` for the moment of the catalog change (writes wait that long,
+  reads don't); then it builds an index of `status_history` under a SHARE lock on it, one pass over the status history,
+  while status changes wait and reads go on. The first checkpoints of past moments are then counted in the background
+  ([scaling](scaling.md#the-search-index)).
 
 0038 to 0041 (finding GH-12) split the full-text index into a live one and a retired one, so that search stops reading
 retracted passages, and index the vectors not retired. On a large ledger, run `receipt migrate` when writes can wait
@@ -254,7 +259,7 @@ index build` when you choose. `receipt index build --dry-run` prints what a buil
 ### Coming from a preview (0.5, 0.6)
 
 The private previews before 1.0.0 are not supported releases, and nothing is promised about moving from one
-([versioning](../versioning.md)). A preview's database does upgrade to 1.0.0 in place with the procedure above (back
+([versioning](../stability.md#versioning-and-deprecation)). A preview's database does upgrade to 1.0.0 in place with the procedure above (back
 up, then `receipt migrate` with 1.0.0), and a preview then refuses to start against it. Two changes need action:
 
 - **`/metrics` needs its token when the API is authenticated**, and answers 401 without it, so a scraper set up for a

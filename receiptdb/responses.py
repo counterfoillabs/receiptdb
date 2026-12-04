@@ -2,7 +2,7 @@
 document and `docs/openapi-stable.json` declare it, so the frozen document holds responses as well as requests.
 
 Each model requires the keys every response carries and allows extra ones: adding a key is not a breaking change
-(`docs/versioning.md`), removing or renaming one is. A route's own resources are typed (a record, a search hit, an
+(`docs/stability.md`), removing or renaming one is. A route's own resources are typed (a record, a search hit, an
 impact, a hold, an event, a verdict); free-form parts (a record's `meta`, an event's `detail`, the status page's
 diagnostic sections, counts by kind) are plain objects. Written from the responses the test suite produces (captured
 across the API tests, 2026-10-26), then kept by hand.

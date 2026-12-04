@@ -52,6 +52,7 @@ NOT_PER_RECORD = {
     "retention_requirements": "by kind; none set", "key_destructions": "gone since migration 0031 (M5-09 F2 B)",
     "webhook_dead_letters": "by event; no endpoint (piece 4's feed workload)",
     "subject_spellings": "by subject; the subjects workload's", "dsr_requests": "by subject; no DSR requests",
+    "passage_totals": "replay checkpoints: a passage count per moment, none per record (GK-6, migration 0043)",
 }
 # Rows this workload never writes for a record: an erasure must not create any either.
 ABSENT = {"rederive_queue": "record_id", "scan_verdicts": "record_id", "subject_candidates": "record_id",

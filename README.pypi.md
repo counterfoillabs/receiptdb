@@ -44,7 +44,7 @@ receipt erase --subject person:jane --reason "DSR-1" --certificate jane.json
 receipt verify-erasure jane.json --subject person:jane          # checked independently
 ```
 
-How it compares with a plain vector store: [ReceiptDB vs a plain vector store](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/vs-vector-store.md). Where it fits:
+How it compares with a plain vector store: [ReceiptDB vs a plain vector store](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/what-is-receiptdb.md#receiptdb-vs-a-plain-vector-store). Where it fits:
 [RAG under GDPR](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/use-cases/rag-under-gdpr.md), [agent memory with erasure](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/use-cases/agent-memory.md),
 [oversharing](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/use-cases/oversharing.md).
 
@@ -366,7 +366,7 @@ Every demo starts PostgreSQL alone (`make up-postgres`), not the whole developme
 
 ## Roadmap
 
-[Why ReceiptDB](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/roadmap.md) sets out each problem ReceiptDB solves, with the public evidence for it, and what
+[What is ReceiptDB](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/what-is-receiptdb.md) sets out each problem ReceiptDB solves, with the public evidence for it, and what
 comes next as themes: production evidence (failover, backup and restore, scale), a security review, integrations
 proven against live services, a stable 1.0, memory for agents, and more uses of the receipts. What each release
 ships is in the [changelog](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/CHANGELOG.md).
@@ -392,13 +392,12 @@ Organisation-wide features ship separately as ReceiptDB Enterprise, under a comm
 - [Configuration reference](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/configuration.md), [command-line reference](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/cli.md) and [HTTP API reference](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/http-api.md)
 - [Frameworks and agents](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/guides/frameworks.md): the LangChain, LlamaIndex, LangGraph, Haystack and Semantic Kernel stores, and MCP
 - [Building on the API](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/building-on-the-api.md): the key, cross-origin access, the clients, the events cursor
-- [Stability tiers](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/stability.md): what is stable, beta or experimental, and the frozen stable OpenAPI document
-- [Versioning and deprecation](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/versioning.md): what a release may change, and how a stable thing is deprecated
+- [Stability and versioning](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/stability.md): what is stable, beta or experimental, the frozen stable OpenAPI document, what a release may change, and how a stable thing is deprecated
 - [Releases and support](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/releases.md): release candidates, how often releases come, and how long each gets fixes
 - [Upgrading](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/ops/upgrading.md) and [changelog](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/CHANGELOG.md)
 - [Known limitations](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/limitations.md)
 - [Security policy](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/SECURITY.md): how to report a vulnerability, response times, supported versions
-- [Why ReceiptDB and the roadmap](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/roadmap.md)
+- [What is ReceiptDB](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/what-is-receiptdb.md): how it compares, the problems it solves, what 1.0 means and what comes next
 - [Benchmarks](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/benchmarks.md)
 - [Enterprise](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/enterprise/README.md)
 - [Deployment](https://github.com/counterfoillabs/receiptdb/blob/v1.0.0-rc.1/docs/ops/deploy.md)

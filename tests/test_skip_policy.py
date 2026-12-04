@@ -23,7 +23,7 @@ CRASH = "restarts the database: RECEIPTDB_CRASH_TESTS=1 (make test-crash)"
 def trees(tmp_path):
     """A private-shaped tree (ee/, site/, internal/ ...) and an export-shaped one (none of them)."""
     private, export = tmp_path / "private", tmp_path / "export"
-    for rel in ("ee", "site/counterfoil/openlineage", "internal", "scripts/community", ".git"):
+    for rel in ("ee", "site/counterfoil/openlineage", "internal", "scripts/community", ".git", "docs-site"):
         (private / rel).mkdir(parents=True)
     for rel in ("scripts/export_checks.py", ".github/dependabot.yml", ".github/workflows/docs-parity.yml", "scripts/merge-item.sh"):
         (private / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -86,7 +86,8 @@ def test_the_rule(nodeid, reason, env, want, trees):
     "could not import 'receiptdb_ee.license': No module named 'receiptdb_ee.license'",
     "no ee/ here (the Community export)", "the export's rule isn't in this tree (the Community export runs it as it builds)",
     "the Community export has no Enterprise tree", "no merge script in this tree", "needs the merge script, git, bash and jq",
-    "no site/ here (the exports leave it out)", "no site/ here, or no rsync", "site/counterfoil/openlineage is not in this tree",
+    "no site/ here (the exports leave it out)", "no site/ here, or no rsync",
+    "no docs-site/ here", "site/counterfoil/openlineage is not in this tree",
     "no internal/ in this tree", "the Community export ignores the README alone",
     "no scripts/community/ in this tree (the Community export)", "no scripts/export_checks.py here (the exports leave it out)",
     "the exports remove dependabot.yml", "the Community export has no parity workflow",

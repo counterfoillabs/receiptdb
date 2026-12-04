@@ -26,4 +26,4 @@ docker compose up -d --wait
 ```
 
 The provenance explorer is then at http://127.0.0.1:8321/ui (sign in with the API key from `.env`). The Helm chart
-switches the same way, with `image.repository` ([ops/helm.md](../../docs/ops/helm.md)).
+switches the same way, with `image.repository` ([ops/deploy.md](../../docs/ops/deploy.md#kubernetes-helm)).

@@ -5,7 +5,7 @@
 replicaCount: 2
 
 # The Community image by default. ReceiptDB Enterprise sets image.repository to its own image, with imagePullSecrets
-# and RECEIPTDB_LICENSE in existingSecret (docs/ops/helm.md).
+# and RECEIPTDB_LICENSE in existingSecret (docs/ops/deploy.md#kubernetes-helm).
 image:
   repository: ghcr.io/counterfoillabs/receiptdb
   tag: ""            # default: the chart's appVersion
@@ -28,7 +28,7 @@ imagePullSecrets: []  # e.g. [{name: ghcr-counterfoil}] for the Enterprise image
 existingSecret: receiptdb
 
 # RECEIPTDB_SUBJECT_SECRET, the secret for the keyed hashes erasure keeps of subjects, URIs, content and reasons
-# (docs/ops/helm.md, "The subject secret"). Required by default: every pod reads it from existingSecret's key
+# (docs/ops/deploy.md, "The subject secret"). Required by default: every pod reads it from existingSecret's key
 # RECEIPTDB_SUBJECT_SECRET, and a pod whose Secret lacks the key doesn't start; with no existingSecret, the render
 # stops unless env sets RECEIPTDB_SUBJECT_SECRET_FILE. Set it before the first write and keep a copy: lost, the
 # hashes already stored no longer match. false: the pods start without it (ReceiptDB Enterprise with
@@ -232,7 +232,7 @@ authzWatch:
 # them: loaded into the connectors: Deployments and the `receipt-ee sync` jobs:, and into the API pods only while a
 # connector is rechecked at the source (a connectors: entry with `recheck`, or recheckInApi). Read-only tokens; the
 # API reads the token of each connector type it rechecks, one per type, never SHAREPOINT_ACCESS_TOKEN (the SharePoint
-# sync's, for its site groups' members; docs/ops/helm.md).
+# sync's, for its site groups' members; docs/ops/deploy.md#kubernetes-helm).
 connectorSecret: ""
 # The API pods get connectorSecret for a connector run under jobs: with --recheck (a CronJob the chart can't read).
 recheckInApi: false

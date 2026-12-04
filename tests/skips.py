@@ -154,6 +154,7 @@ ALLOWED: tuple[Allowed, ...] = (
     Allowed("export", "no ee/ in this tree (the Community export)", absent("ee")),
     Allowed("export", "could not import 'receiptdb_ee'", absent("ee"), prefix=True),
     Allowed("export", "no site/ here (the exports leave it out)", absent("site")),
+    Allowed("export", "no docs-site/ here", absent("docs-site")),  # tests/test_docs_site_prep.py
     Allowed("export", "no site/ here, or no rsync", absent("site")),
     Allowed("export", "site/counterfoil/openlineage is not in this tree", absent("site/counterfoil/openlineage")),
     Allowed("export", "no internal/ in this tree", absent("internal")),

@@ -67,7 +67,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ign='^README\.md$'  # the legs skip a push of these alone; the header says what reads them
-          docs='^(docs/|CHANGELOG\.md$)'  # test_reference, test_version and test_config read these
+          docs='^(docs/|CHANGELOG\.md$)'  # test_reference, test_version and test_config read these (docs-site/ is code: test_exports reads it)
           mig='^(receiptdb/migrations/|receiptdb/migrate\.py$)'  # the escape hatch to four legs
           code=true; docs_only=false; tested=""; legs=4; pushed=false
           if { [ "$EVENT" = push ] || { [ "$EVENT" = pull_request ] && [ "$ACTION" = synchronize ]; }; } && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then pushed=true; fi
@@ -515,7 +515,7 @@ jobs:
         with: { name: coverage-union, path: coverage.json, retention-days: 30, overwrite: true }  # what --write reads; overwrite: a rerun uploads the same name
 
   reference:
-    # A push of only docs/ and CHANGELOG.md (`docs_only`): the four test files that read them (test_changelog since M6-07), on one Postgres, instead
+    # A push of only docs/ and CHANGELOG.md (`docs_only`): the five test files that read them (test_changelog since M6-07, test_docs_site_prep since M6-04), on one Postgres, instead
     # of the legs (M5-28). About 3 billed minutes against 130.
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tested == '' && needs.changes.outputs.docs_only == 'true'
@@ -545,7 +545,7 @@ jobs:
       - name: Test the documents against the code
         env:
           RECEIPTDB_DSN: postgresql://receipt:receipt@localhost:54329/receipt
-        run: python -m pytest -q tests/test_reference.py tests/test_version.py tests/test_config.py tests/test_changelog.py
+        run: python -m pytest -q tests/test_reference.py tests/test_version.py tests/test_config.py tests/test_changelog.py tests/test_docs_site_prep.py
 
   changelog:
     # A pull request whose diff changes shipped code (the packages, the TypeScript client's source, the chart and compose

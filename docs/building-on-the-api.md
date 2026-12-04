@@ -99,7 +99,7 @@ with their OpenAPI document frozen in [openapi-stable.json](openapi-stable.json)
 operations, their request shapes and their response shapes); memory, re-answer,
 grounding, approvals, replay, retention, PII, the MCP server, the Haystack and Semantic Kernel adapters and everything
 Enterprise are **beta**. Build on the stable list and expect the rest to move. What a release may change, and how a stable thing is
-deprecated first, is in [versioning.md](versioning.md).
+deprecated first, is in [stability.md](stability.md#versioning-and-deprecation).
 
 ## What is not in Community
 

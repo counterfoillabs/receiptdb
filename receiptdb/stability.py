@@ -2,7 +2,7 @@
 command, client method, adapter and MCP tool, whether it is `stable`, `beta` or `experimental`.
 
 - **stable:** semantic versioning applies from 1.0.0; no breaking change within 1.x; a deprecation is announced one
-  minor release ahead (`docs/versioning.md`, M6-02: the rules of change; `deprecated` below is the runtime mark).
+  minor release ahead (`docs/stability.md`, M6-02: the rules of change; `deprecated` below is the runtime mark).
 - **beta:** may change in a minor release, with a CHANGELOG note.
 - **experimental:** may change or disappear at any time; warned about on first use (`warn_experimental`).
 
@@ -170,7 +170,7 @@ _deprecation_log = logging.getLogger("receiptdb.deprecation")
 
 def register_deprecation(name: str, since: str, removal: str, replacement: str | None = None) -> None:
     """Record a deprecation. `since` is the minor that announces it and `removal` the major that removes it
-    (`docs/versioning.md`: a stable thing leaves only in a major, one minor or more after the announcement). A name
+    (`docs/stability.md`: a stable thing leaves only in a major, one minor or more after the announcement). A name
     is registered once; the same terms again are a no-op, other terms are refused."""
     a, b = _SEMVER.match(since), _SEMVER.match(removal)
     if not a or not b:
@@ -217,7 +217,7 @@ def deprecated(name: str, since: str, removal: str, replacement: str | None = No
         return
     _deprecation_warned.add(name)
     use = f"use {replacement}" if replacement else "there is no replacement"
-    message = (f"{name} is deprecated since {since} and will be removed in {removal}; {use} (docs/versioning.md)")
+    message = (f"{name} is deprecated since {since} and will be removed in {removal}; {use} (docs/stability.md)")
     _deprecation_log.warning("%s", message)
     warnings.warn(message, ReceiptDeprecationWarning, stacklevel=2)
 

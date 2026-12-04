@@ -230,6 +230,31 @@ def test_a_write_on_a_search_route_is_refused(corpus, monkeypatch):
                             ("m634-planted",)).fetchone()[0] == 0
 
 
+def test_a_point_in_time_keyword_search_reads_only_behind_a_transaction_pooler(corpus, monkeypatch):
+    """GK-6: a replay's keyword and hybrid searches weigh their terms by the exact passage count at their moment,
+    read-only (`Ledger._passages_at`): on a search route's armed, read-only connection (RECEIPTDB_POOLER=transaction,
+    RECEIPTDB_SEARCH_IMPLICIT on, the default) they answer 200, now and three hours ago, and write nothing (a
+    checkpoint the replay wrote was a 500, `WriteOnSearchConnection`, in Fable's review of f88634b1). Past the window's
+    bound with no checkpoint near, the answer is 503 `ReplayNotReady` with `Retry-After`."""
+    import datetime as dt
+    monkeypatch.setenv("RECEIPTDB_SEARCH_IMPLICIT", "on")
+    with served(monkeypatch, DSN, raise_server_exceptions=False) as api:
+        def replay(age: float, mode: str):
+            as_of = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=age)).isoformat()
+            return api.post("/v1/search", headers={"Authorization": "Bearer t"},
+                            json={"k": 5, "mode": mode, "query": "topic3 item", "vector": EMB.embed("topic3 item"),
+                                  "model": EMB.model, "policy": {"principals": ["group:a"], "as_of": as_of, "point_in_time": True}})
+        for age in (0, 3 * 3600):  # now (the corpus is seconds old), and before it: nothing then
+            for mode in ("keyword", "hybrid"):
+                r = replay(age, mode)
+                assert r.status_code == 200 and bool(r.json()["hits"]) is (age == 0), (age, mode, r.text[:300])
+        monkeypatch.setattr(ledger_mod, "PASSAGE_WINDOW", 1)
+        r = replay(0, "keyword")
+        assert r.status_code == 503 and r.json()["error"] == "ReplayNotReady" and r.headers["Retry-After"], r.text
+    with psycopg.connect(DIRECT_DSN) as conn:
+        assert conn.execute(f'SELECT count(*) FROM "{isolation.scoped(TENANT)}".passage_totals').fetchone()[0] == 0
+
+
 def test_an_error_mid_pipeline_then_the_next_request(corpus, monkeypatch):
     """The indexed search's pipeline fails (its settings statement divides by zero): the request is a 500, the pool's
     one connection comes back idle and disarmed, its backend keeps none of the request's settings, and the next

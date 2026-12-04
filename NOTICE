@@ -14,3 +14,7 @@ Third-party files distributed with it:
   (version 1.801, from the vercel/geist-font release v1.8.1, unchanged), Copyright 2024 The Geist
   Project Authors, under the SIL Open Font License, Version 1.1; the licence is beside them in
   examples/demo/web/fonts/OFL.txt.
+- docs-site/src/fonts/Geist-var.woff2 and GeistMono-var.woff2: subsets of Geist and Geist Mono,
+  Copyright 2024 The Geist Project Authors, under the SIL Open Font License, Version 1.1; the
+  licence is beside them in docs-site/src/fonts/OFL.txt, and the built docs site carries it as
+  OFL.txt beside the fonts it serves.

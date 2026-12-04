@@ -25,6 +25,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DOCUMENT = ROOT / "docs" / "openapi-stable.json"
 STABLE = "stable"
+# The document's own introduction (the docs site's API reference opens with it): Markdown, its links the docs site's
+# absolute URLs, so they work wherever the document is read; the docs site's prep puts them under its own version
+DESCRIPTION = """\
+The HTTP API of a ReceiptDB server. This reference covers the stable routes, whose contract holds within 1.x; every
+route a server exposes, beta ones included, with the scope each needs, is in
+[all routes and scopes](https://docs.receiptdb.ai/1.0/http-api/).
+
+**Base URL.** Your server's own address: `receipt serve` listens on port 8321 (`http://localhost:8321` on your own
+machine). The routes are under `/v1`, and the probes (`/health`, `/ready`) at the root. So is `/metrics`, the
+Prometheus scrape, where `prometheus_client` is installed (the images and the `server` extra include it); it takes
+its own token ([monitoring](https://docs.receiptdb.ai/1.0/ops/monitoring/)). Behind a proxy that strips a path
+prefix, add the prefix ([behind a path prefix](https://docs.receiptdb.ai/1.0/ops/deploy/#behind-a-path-prefix)).
+
+**Authentication.** Send the API key as a bearer token: `Authorization: Bearer <your key>`. In Community the key
+(`RECEIPTDB_API_KEY`) has every scope over the default schema; in Enterprise a scoped key or an SSO token carries
+`read`, `write`, `audit` or `admin`. Keep the key on a server, never in a browser page.
+
+Start with [Building on the API](https://docs.receiptdb.ai/1.0/building-on-the-api/); what may change, and how, is
+[Stability and versioning](https://docs.receiptdb.ai/1.0/stability/).
+"""
 
 
 def stable_document(app=None) -> dict:
@@ -49,7 +69,7 @@ def stable_document(app=None) -> dict:
             continue
         wanted.add(name)
         pending.extend(_refs(schemas[name]))
-    document = {"openapi": full.get("openapi"), "info": {"title": full["info"]["title"], "stability": STABLE},
+    document = {"openapi": full.get("openapi"), "info": {"title": full["info"]["title"], "description": DESCRIPTION, "stability": STABLE},
                 "paths": dict(sorted(paths.items())),
                 "components": {"schemas": {k: schemas[k] for k in sorted(wanted)}}}
     return document
@@ -106,7 +126,7 @@ def differences(current: str, wanted: str) -> list[str]:
     for p, m in sorted(ops_a & ops_b):
         if a["paths"][p][m] != b["paths"][p][m]:
             da, db = _deprecation(a["paths"][p][m]), _deprecation(b["paths"][p][m])
-            if da != db:  # a contract change on its own: the policy's deprecation (docs/versioning.md, M6-02)
+            if da != db:  # a contract change on its own: the policy's deprecation (docs/stability.md, M6-02)
                 out.append(f"stable operation {'deprecated' if db else 'no longer deprecated'}: {m.upper()} {p}"
                            + (f" (since {db[0]}, removal {db[1]})" if db else ""))
             if _strip(a["paths"][p][m]) != _strip(b["paths"][p][m]):
@@ -115,7 +135,7 @@ def differences(current: str, wanted: str) -> list[str]:
     out += [f"schema changed: {k}" for k in sorted(set(sa) & set(sb)) if sa[k] != sb[k]]
     out += [f"schema added: {k}" for k in sorted(set(sb) - set(sa))]
     out += [f"schema removed: {k}" for k in sorted(set(sa) - set(sb))]
-    return out or ["the documents differ outside their operations and schemas (the OpenAPI version or the title)"]
+    return out or ["the documents differ outside their operations and schemas (the OpenAPI version, the title or the description)"]
 
 
 def main(argv: list[str] | None = None) -> int:

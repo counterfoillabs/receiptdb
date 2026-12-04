@@ -36,7 +36,7 @@ seconds in `tests/shard_durations.json`; `scripts/check-shards.py` checks that t
   migration and an upgrade test (see `receiptdb/migrations/README.md`).
 - Note user-visible changes under **Unreleased** in `CHANGELOG.md`. A deprecation goes under its **Deprecated**
   heading, naming the thing in backticks and what replaces it, in the same change that marks it in the code
-  ([docs/versioning.md](docs/versioning.md)); a breaking change goes under **Changed** with its upgrade step.
+  ([docs/stability.md](docs/stability.md#versioning-and-deprecation)); a breaking change goes under **Changed** with its upgrade step.
 
 ## Sign your commits (DCO)
 By contributing you certify the [Developer Certificate of Origin](https://developercertificate.org/):

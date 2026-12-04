@@ -1328,6 +1328,14 @@ _DF_CACHE: dict[str, dict] = {}  # schema -> {lexeme: (document frequency, when)
 _DF_TTL = 300.0
 _DF_MAX = 50_000  # cached document frequencies per schema
 KEYWORD_PER_TERM = 5_000  # keyword-search candidates taken per query word (see _keyword_hits)
+# A replay's exact total moves from its nearest checkpoint by the activity between (`Ledger._passages_at`, GK-6); past
+# this many rows of it (passages written, status changes) a replay answers `ReplayNotReady` (503) rather than read them.
+PASSAGE_WINDOW = 2_000_000
+CHECKPOINT_STEP = 3600  # seconds between a ledger's checkpoints (`Ledger.checkpoint_passages`): one an hour
+CHECKPOINT_SUBSTEPS = 60  # an hour heavier than a replay's bound allows keeps one a minute too
+EARLY_RECORDS = 100_000  # a replay's moment with fewer records written by it counts its terms over those (`_replay_df`)
+REPLAY_READ = 40_000  # a replay's term reads at most this many of its matches before counting by intersection
+CHUNK = 2_000_000  # rows a checkpoint statement reads at most (a window of activity, or a pass's chunk of `records`)
 # The statuses whose passages `retire_for_search` takes out of the live full-text index (GH-12): those that stay out
 # of search unless something restores them. Not `quarantined` (a hold under review, usually released) nor `erased`
 # (its payload, and with it its full-text entry, is already gone). `stale` is here and not in the vector prune's list: a
@@ -2096,6 +2104,14 @@ class DeferredErasureError(ReceiptError):
                                    f"{'stays' if f['records'] == 1 else 'stay'} held: {f['error']}" for f in failed))
 
 
+class ReplayNotReady(ReceiptError):
+    """A point-in-time keyword or hybrid search whose moment has no checkpoint near enough yet (finding GK-6): the
+    exact passage count it weighs terms by would read more than `PASSAGE_WINDOW` rows of activity. The server's
+    background worker (`receiptdb.checkpoints`) and `receipt index checkpoints` write them (`Ledger.checkpoint_passages`);
+    until one is near, the server answers 503 `ReplayNotReady` with `Retry-After` (the worker's next step). Nothing was
+    read past the bound."""
+
+
 class CascadeTimeoutError(ReceiptError):
     """A cascade (retract, supersede, quarantine, mark_stale, erase, relabel) exceeded `Ledger.cascade_timeout`
     and was rolled back: nothing changed (roadmap M1-06)."""
@@ -2477,7 +2493,7 @@ class Ledger:
                 core = ["rederive_queue", "vectors", "vector_store", "vectors_ready", "events", "edges", "settings",
                         "supersessions", "holds", "held_erasures", "retention_requirements", "key_destructions",
                         "webhook_dead_letters", "scan_verdicts", "subject_candidates", "subject_spellings", "dsr_requests",
-                        "status_history", "records"]
+                        "status_history", "passage_totals", "records"]
                 # Enterprise's tables too (DM-3): a chain head, a connector's cursor or a directory describes rows just
                 # dropped, and `CHAINED_SQL` keys off the chain table, so a kept one sent `erase` to an `events`
                 # table without `hash`.
@@ -4719,7 +4735,11 @@ class Ledger:
         depth = depth or max(4 * k, 20)
         lexemes = [r["l"] for r in self.conn.execute(
             "SELECT unnest(tsvector_to_array(to_tsvector('english', %s))) AS l", (text,))]
-        weights = self._idf(lexemes)
+        if policy and policy.point_in_time and policy.as_of is not None and policy.as_of.tzinfo is None:
+            # a moment without an offset is UTC, as the database read it in a UTC session (the replay's totals compare
+            # it in Python too, where a naive moment can't meet an aware one)
+            policy = dataclasses.replace(policy, as_of=policy.as_of.replace(tzinfo=timezone.utc))
+        weights = self._idf(lexemes, at=policy.as_of if policy and policy.point_in_time else None)
         keyword, left_out = self._keyword_hits(weights, vector, model, policy or Policy(), depth, meta) if weights \
             else ([], set())
         if mode == "keyword":
@@ -4736,7 +4756,8 @@ class Ledger:
         best = sorted(scores, key=lambda rid: (-scores[rid], hits[rid].distance, rid))  # a total order: ties by ID
         return [hits[rid] for rid in best[:k]]
 
-    def _idf(self, lexemes: list[str], keep: int = 10, consider: int = 32, cap: int = 10000) -> dict[str, float]:
+    def _idf(self, lexemes: list[str], keep: int = 10, consider: int = 32, cap: int = 10000,
+             at: datetime | None = None) -> dict[str, float]:
         """BM25 inverse document frequency of each query term, for the `keep` rarest terms that occur.
 
         A word's weight reflects how rare it is: "Beyoncé" says far more than "year". Document
@@ -4744,51 +4765,422 @@ class Ledger:
         passage satisfies, GH-12), exactly up to `cap` matches; beyond that (a common word,
         whose weight is low anyway) they're estimated from a 1% sample. The first `consider` distinct
         terms are counted, in one round trip, and cached briefly per schema.
+
+        `at` (a point-in-time search's `as_of`) counts the records active at that moment instead (written by then,
+        and active then by the status history: the definition `_active_where` reads from the other end), so a replay
+        weighs every term as a search at that moment would have: a term only a passage retracted
+        since carries keeps its weight (finding GK-6), passages retracted long before or written after count for
+        nothing, and a replay as of now ranks as a current search does wherever the current counts are exact (below
+        the sampling thresholds, where they are estimates). A replay's counts are exact and never sampled, so the same
+        moment weighs the same whatever is written later: each term's count is led by the full-text index and stops at
+        `cap`, reading the status history by key once for each match (623 ms warm for five common terms at a million
+        passages, against 249 ms for a current search's, which samples instead); the total comes from a checkpoint
+        (`_passages_at`). The counts are cached per moment, apart from the current ones, so neither ever weighs with
+        the other's.
         """
         schema = self.schema()
         now = time.monotonic()
-        cache = _DF_CACHE.setdefault(schema, {})
+        cache = _DF_CACHE.setdefault(schema if at is None else f"{schema}\0at", {})
         if len(cache) > _DF_MAX:  # bounded: drop everything stale, or everything
             fresh = {k: v for k, v in cache.items() if now - v[1] <= _DF_TTL}
             cache.clear()
             cache.update(fresh if len(fresh) <= _DF_MAX // 2 else {})
-        total = cache.get(("",))
+        key = (lambda t: t) if at is None else (lambda t: (at, t))  # a replay's counts are its moment's
+        params: dict = {"cap": cap}
+        params["as_of"] = at
+        total = cache.get(key(("",)))
         if not total or now - total[1] > _DF_TTL:
-            big = self.conn.execute("SELECT reltuples > %s AS big FROM pg_class WHERE oid = to_regclass('records')",
-                                    (_DF_SAMPLE_ROWS,)).fetchone()["big"]
-            total = (self.conn.execute(  # the total needn't be exact either: sample large tables
-                "SELECT count(*) * 100 AS n FROM records TABLESAMPLE SYSTEM (1) REPEATABLE (7) "
-                "WHERE fts IS NOT NULL AND NOT search_retired AND status = 'active'" if big else
-                "SELECT count(*) AS n FROM records WHERE fts IS NOT NULL AND NOT search_retired AND status = 'active'"
-            ).fetchone()["n"], now)
-            cache[("",)] = total
+            if at is None:
+                big = self.conn.execute("SELECT reltuples > %s AS big FROM pg_class WHERE oid = to_regclass('records')",
+                                        (_DF_SAMPLE_ROWS,)).fetchone()["big"]
+                n = self.conn.execute(  # the total needn't be exact either: sample large tables
+                    "SELECT count(*) * 100 AS n FROM records TABLESAMPLE SYSTEM (1) REPEATABLE (7) "
+                    "WHERE fts IS NOT NULL AND NOT search_retired AND status = 'active'" if big else
+                    "SELECT count(*) AS n FROM records WHERE fts IS NOT NULL AND NOT search_retired AND status = 'active'"
+                ).fetchone()["n"]
+            else:
+                n = self._passages_at(at)  # exact: a replay is an audit answer (GK-6)
+            total = (n, now)
+            cache[key(("",))] = total
         n = total[0]
         terms = list(dict.fromkeys(lexemes))[:consider]
-        todo = [t for t in terms if not (hit := cache.get(t)) or now - hit[1] > _DF_TTL]
-        if todo:
+        todo = [t for t in terms if not (hit := cache.get(key(t))) or now - hit[1] > _DF_TTL]
+        if todo and at is not None:
+            for lex, df in self._replay_df(todo, at, cap).items():
+                cache[key(lex)] = (df, now)
+        elif todo:
+            params["terms"] = todo
             rows = self.conn.execute(
                 """SELECT l, (SELECT count(*) FROM (SELECT 1 FROM records
                                                    WHERE fts @@ to_tsquery('simple', quote_literal(l)) AND NOT search_retired
                                                      AND status = 'active'
                                                    LIMIT %(cap)s) m) AS df
-                   FROM unnest(%(terms)s::text[]) l""", {"terms": todo, "cap": cap}).fetchall()
-            common = [r["l"] for r in rows if r["df"] >= cap]
+                   FROM unnest(%(terms)s::text[]) l""", params).fetchall()
+            # A replay counts a common term exactly up to `cap` and no further: a sample would move with what is
+            # written later (its pages' other rows, rows a later update moved), and a replay weighs the same whatever
+            # is written after its moment. The term's weight there is low anyway.
+            common = [r["l"] for r in rows if r["df"] >= cap] if at is None else []
             estimates = {}
             if common:  # a 1% sample of the table's pages, scaled up
+                params["common"] = common
                 sample = self.conn.execute(
                     """SELECT l, (SELECT count(*) FROM records TABLESAMPLE SYSTEM (1) REPEATABLE (7)
                                   WHERE fts @@ to_tsquery('simple', quote_literal(l)) AND NOT search_retired
                                     AND status = 'active') * 100 AS df
-                       FROM unnest(%s::text[]) l""", (common,)).fetchall()
+                       FROM unnest(%(common)s::text[]) l""", params).fetchall()
                 estimates = {r["l"]: max(cap, r["df"]) for r in sample}
             for r in rows:
-                cache[r["l"]] = (estimates.get(r["l"], r["df"]), now)
+                cache[key(r["l"])] = (estimates.get(r["l"], r["df"]), now)
+        dfs = {lex: cache[key(lex)][0] for lex in terms}
+        # Never fewer passages than one term's matches: a sampled total (or a sampled term count) can come out below a
+        # term's count, and the weight of a term in more passages than the total is meaningless (negative, or past -1
+        # a math domain error).
+        n = max([n, *dfs.values()])
         weights = {}
-        for lex in terms:
-            df = cache[lex][0]
+        for lex, df in dfs.items():
             if df:
                 weights[lex] = math.log(1 + (n - df + 0.5) / (df + 0.5))
         return dict(sorted(weights.items(), key=lambda kv: -kv[1])[:keep])
+
+    # A match of a replay's term counts if it was written by the moment and its status then was active: the old status
+    # of its first change after it, or its status now (the definition `_passages_at` counts by). Every status change
+    # stamps `status_changed_at` (migration 0043's trigger for any ReceiptDB doesn't make), so only a match changed
+    # after the moment reads the history, by key. Written out in each statement below and in `receiptdb_df_at` (0043).
+
+    def _replay_df(self, terms: list[str], at: datetime, cap: int) -> dict[str, int]:
+        """Each term's count of passages active at `at`, exactly, up to `cap` (finding GK-6), at a cost bounded at any
+        moment, whichever way the word's matches fall in time:
+
+        - a moment early in the ledger (fewer than EARLY_RECORDS records written by it): over those records, in order
+          of writing (`records_created_id_idx`): at most that many a term;
+        - otherwise over the term's matches (the full-text index alone), at most REPLAY_READ of them, stopping at
+          `cap` counted: a common word reaches it within its first matches; a rare one has fewer matches than that;
+        - a word with more matches than REPLAY_READ and fewer than `cap` of its first REPLAY_READ counted (one that
+          became common after the moment: 300 matches then, two million since, minutes read match by match in Fable's
+          review) is counted by intersecting its matches with the records written by the moment, both from their
+          indexes (a bitmap AND of the full-text index and `records_created_id_idx`, `_df_intersecting`), reading only
+          the rows in both: bounded by the indexes, not by the word's matches."""
+        params = {"as_of": at, "cap": cap, "bound": EARLY_RECORDS, "read": REPLAY_READ, "terms": terms}
+        if self.conn.execute("SELECT count(*) < %(bound)s AS early FROM (SELECT 1 FROM records WHERE created_at <= "
+                             "%(as_of)s LIMIT %(bound)s) w", params, prepare=False).fetchone()["early"]:
+            # (The limit cuts nothing, fewer were written: it keeps the plan on the index.)
+            return {r["l"]: r["df"] for r in self.conn.execute(
+                """SELECT l, (SELECT count(*) FROM (
+                                 SELECT 1 FROM (SELECT r.id, r.fts, r.created_at, r.status, r.status_changed_at
+                                                FROM records r WHERE r.created_at <= %(as_of)s
+                                                ORDER BY r.created_at, r.id LIMIT %(bound)s) r
+                                 WHERE r.fts @@ to_tsquery('simple', quote_literal(l))
+                                   AND r.created_at <= %(as_of)s
+                                   AND CASE WHEN r.status_changed_at IS NULL OR r.status_changed_at <= %(as_of)s
+                                            THEN r.status
+                                            ELSE coalesce((SELECT h.old_status FROM status_history h
+                                                           WHERE h.record_id = r.id AND h.at > %(as_of)s
+                                                           ORDER BY h.at, h.seq LIMIT 1), r.status) END = 'active'
+                                 LIMIT %(cap)s) m) AS df
+                    FROM unnest(%(terms)s::text[]) l""", params, prepare=False)}
+        # the first REPLAY_READ matches at most (`OFFSET 0`: from the full-text index alone, the limit not reordered),
+        # stopping at `cap` counted. Both full-text indexes (GH-12's split: `NOT search_retired OR search_retired`, a
+        # BitmapOr of the two partial indexes; a bare `fts @@` matches neither), since a passage active at `at` may have
+        # been retired since.
+        out = {r["l"]: r["df"] for r in self.conn.execute(
+            """SELECT l, (SELECT count(*) FROM (
+                             SELECT 1 FROM (SELECT r.id, r.created_at, r.status, r.status_changed_at FROM records r
+                                            WHERE r.fts @@ to_tsquery('simple', quote_literal(l))
+                                              AND (NOT r.search_retired OR r.search_retired) OFFSET 0
+                                            LIMIT %(read)s) r
+                             WHERE r.created_at <= %(as_of)s
+                               AND CASE WHEN r.status_changed_at IS NULL OR r.status_changed_at <= %(as_of)s
+                                        THEN r.status
+                                        ELSE coalesce((SELECT h.old_status FROM status_history h
+                                                   WHERE h.record_id = r.id AND h.at > %(as_of)s
+                                                   ORDER BY h.at, h.seq LIMIT 1), r.status) END = 'active'
+                             LIMIT %(cap)s) m) AS df
+                FROM unnest(%(terms)s::text[]) l""", params, prepare=False)}
+        short = [t for t, df in out.items() if df < cap]
+        if short:  # fewer than `cap` counted: all its matches read, or more than REPLAY_READ of them?
+            params["short"] = short
+            many = [r["l"] for r in self.conn.execute(
+                """SELECT l FROM unnest(%(short)s::text[]) l
+                   WHERE (SELECT count(*) FROM (SELECT 1 FROM records WHERE fts @@ to_tsquery('simple', quote_literal(l))
+                                                AND (NOT search_retired OR search_retired)
+                                                LIMIT %(read)s + 1) m) > %(read)s""", params, prepare=False)]
+            for t in many:
+                out[t] = self._df_intersecting(t, at, cap)
+        return out
+
+    def _df_intersecting(self, term: str, at: datetime, cap: int) -> int:
+        """A term's count at `at` (up to `cap`) from the rows both its full-text matches and the records written by `at`
+        hold: a bitmap AND of the two indexes (`receiptdb_df_at`, migration 0043, plans it with only bitmap scans
+        allowed), so the rows read are those in both, whatever the word's matches since."""
+        return self.conn.execute("SELECT receiptdb_df_at(%s, %s, %s) AS df", (term, at, cap),
+                                 prepare=False).fetchone()["df"]
+
+    def _passages_at(self, at: datetime) -> int:
+        """The passages active at `at`, exactly, for a replay's weights (finding GK-6): the same moment always counts
+        the same, whatever is written later. A passage counts if it was written by `at` and its status then was active:
+        the old status of its first change after `at`, or its status now if nothing changed it since (the status history
+        is a chain, each change's old status the one before's new status; `_active_where` reads the same chain from the
+        other end).
+
+        Read-only, and bounded: from the nearest checkpoint (`passage_totals`, migration 0043, which only
+        `checkpoint_passages` writes, in the background) on either side, moved to `at` by the activity between
+        (`_passages_between`). Before a ledger's first checkpoint, the moment before its first record counts nothing,
+        so a ledger with no archive cut also moves from there. Whichever window holds less activity is read; when both
+        hold more than `PASSAGE_WINDOW` rows, `ReplayNotReady` (503) rather than a read without a bound."""
+        row = self.conn.execute(
+            """SELECT (SELECT value FROM settings WHERE key = 'events_archived_before') IS NULL AS whole,
+                      b.at AS b_at, b.n AS b_n, a.at AS a_at, a.n AS a_n
+               FROM (SELECT 1) one
+               LEFT JOIN LATERAL (SELECT at, n FROM passage_totals WHERE at <= %(at)s ORDER BY at DESC LIMIT 1) b ON true
+               LEFT JOIN LATERAL (SELECT at, n FROM passage_totals WHERE at > %(at)s ORDER BY at LIMIT 1) a ON true""",
+            {"at": at}, prepare=False).fetchone()
+        candidates = [(row[f"{s}_at"], row[f"{s}_n"]) for s in ("b", "a") if row[f"{s}_at"] is not None]
+        candidates.sort(key=lambda c: abs((c[0] - at).total_seconds()))
+        if row["whole"]:
+            candidates.append((None, 0))  # before every record: nothing yet (only while the history is whole: an
+            # archive's cut takes the changes moving from there would read)
+        near = None
+        for c_at, c_n in candidates:  # nearest first; each window's activity counted through its indexes, to the bound
+            if c_at == at or self.conn.execute(
+                    """SELECT (SELECT count(*) FROM (SELECT 1 FROM records WHERE created_at > %(lo)s
+                                                     AND created_at <= %(hi)s LIMIT %(window)s) w)
+                            + (SELECT count(*) FROM (SELECT 1 FROM status_history WHERE at > %(lo)s
+                                                     AND at <= %(hi)s LIMIT %(window)s) h) AS activity""",
+                    {"lo": "-infinity" if c_at is None else min(c_at, at), "hi": at if c_at is None else max(c_at, at),
+                     "window": PASSAGE_WINDOW}, prepare=False).fetchone()["activity"] < PASSAGE_WINDOW:
+                near = {"at": c_at, "n": c_n}
+                break
+        if near is None:
+            raise ReplayNotReady(f"no checkpoint of the passage count near {at.isoformat()} yet: the server writes them "
+                                 "in the background (or `receipt index checkpoints`, for a ledger no server runs "
+                                 "against); retry later")
+        if near["at"] == at:
+            return near["n"]
+        if near["at"] is None or near["at"] < at:
+            return near["n"] + self._passages_between(near["at"], at)
+        return near["n"] - self._passages_between(at, near["at"])
+
+    def _passages_between(self, lo: datetime | None, hi: datetime) -> int:
+        """How many more passages were active at `hi` than at `lo` (lo < hi; None: before every record): those written in the
+        window, each with its status when written (the old status of its first change, or its status now if it has
+        none: every change sets `status_changed_at`, so one never changed reads no history), and the window's status changes of passages, each +1 to active and -1 from it. A passage written in the
+        window takes its status when written plus its changes in the window, which is its status at `hi`; one written
+        before, its changes in the window, which is the difference of its two statuses. A change's kind says whether
+        its record is a passage (`fts` is set for every kind but these three); history from before 0.5 has none, so
+        its record is read. Through `records_created_id_idx` and `status_history_at_idx` (0043, which carries every
+        column read)."""
+        return self.conn.execute(
+            """SELECT (SELECT count(*) FROM records r
+                       WHERE r.created_at > coalesce(%(lo)s::timestamptz, '-infinity') AND r.created_at <= %(hi)s
+                         AND r.fts IS NOT NULL
+                         AND CASE WHEN r.status_changed_at IS NULL THEN r.status  -- never changed: no history to read
+                                  ELSE coalesce((SELECT h.old_status FROM status_history h WHERE h.record_id = r.id
+                                                 ORDER BY h.at, h.seq LIMIT 1), r.status) END = 'active')
+                    + (SELECT coalesce(sum(CASE WHEN h.new_status = 'active' THEN 1 ELSE 0 END
+                                           - CASE WHEN h.old_status = 'active' THEN 1 ELSE 0 END), 0)
+                       FROM status_history h
+                       WHERE h.at > coalesce(%(lo)s::timestamptz, '-infinity') AND h.at <= %(hi)s
+                         AND coalesce(h.kind, (SELECT r.kind FROM records r WHERE r.id = h.record_id))
+                             NOT IN ('source', 'part', 'embedding')) AS d""",
+            {"lo": lo, "hi": hi}, prepare=False).fetchone()["d"]
+
+    def _passages_by_pass(self, at: datetime) -> int:
+        """The exact count at `at` by passes over `records` in order of writing (`records_created_id_idx`), `CHUNK` rows a
+        statement, each its own transaction outside a caller's, so no long one holds back VACUUM or a concurrent index
+        build: a passage written by `at` counts if its status then was active (its status now, unless it changed after
+        `at`: then the old status of its first change after it, read by key). A ledger's first checkpoint after an
+        archive's cut (`checkpoint_passages`); the tests' too."""
+        n, key = 0, (None, None)
+        while True:
+            row = self.conn.execute(
+                """WITH chunk AS (
+                       SELECT created_at, id, fts IS NOT NULL AS passage, status, status_changed_at FROM records
+                       WHERE created_at <= %(at)s
+                         AND (%(ca)s::timestamptz IS NULL OR (created_at, id) > (%(ca)s::timestamptz, %(id)s::text))
+                       ORDER BY created_at, id LIMIT %(chunk)s)
+                   SELECT count(*) FILTER (
+                              WHERE passage AND CASE WHEN status_changed_at IS NULL OR status_changed_at <= %(at)s
+                                                     THEN status
+                                                     ELSE coalesce((SELECT h.old_status FROM status_history h
+                                                                    WHERE h.record_id = chunk.id AND h.at > %(at)s
+                                                                    ORDER BY h.at, h.seq LIMIT 1), status) END = 'active'
+                          ) AS n, count(*) AS rows,
+                          (SELECT array[created_at::text, id] FROM chunk ORDER BY created_at DESC, id DESC LIMIT 1) AS last
+                   FROM chunk""",
+                {"at": at, "ca": key[0], "id": key[1], "chunk": CHUNK}, prepare=False).fetchone()
+            n += row["n"]
+            if row["rows"] < CHUNK:
+                return n
+            key = (row["last"][0], row["last"][1])
+
+    def _checkpoints_between(self, lo: datetime, hi: datetime, n: int) -> list[tuple[datetime, int]]:
+        """The counts at the checkpoint moments in (lo, hi], from the count `n` at `lo`, in one statement over the
+        window's activity (the passages written in it with their status when written, its status changes of passages,
+        as `_passages_between` reads them), bucketed by sub-step (`CHECKPOINT_STEP` / `CHECKPOINT_SUBSTEPS`): a moment
+        at the end of every step with activity, and at the end of every sub-step of a step with more than
+        `PASSAGE_WINDOW` / 4 rows of it (a bulk load), so no moment is more than that much activity from a checkpoint;
+        and at `hi`."""
+        sub = CHECKPOINT_STEP / CHECKPOINT_SUBSTEPS
+        rows = self.conn.execute(
+            """WITH first_change AS (
+                   -- the first change of each passage written in the window that has changed: after `lo`, since a
+                   -- record changes only once written; hashed, not read by key for each (random reads from a cold
+                   -- cache at ten million records)
+                   SELECT DISTINCT ON (h.record_id) h.record_id, h.old_status FROM status_history h
+                   WHERE h.at > %(lo)s
+                     AND h.record_id IN (SELECT id FROM records WHERE created_at > %(lo)s AND created_at <= %(hi)s
+                                         AND status_changed_at IS NOT NULL AND fts IS NOT NULL)
+                   ORDER BY h.record_id, h.at, h.seq),
+               change AS (
+                   SELECT r.created_at AS t,
+                          CASE WHEN CASE WHEN r.status_changed_at IS NULL THEN r.status
+                                         ELSE coalesce(f.old_status, r.status) END = 'active'
+                               THEN 1 ELSE 0 END AS d
+                   FROM records r LEFT JOIN first_change f ON f.record_id = r.id
+                   WHERE r.created_at > %(lo)s AND r.created_at <= %(hi)s AND r.fts IS NOT NULL
+                   UNION ALL
+                   SELECT h.at, CASE WHEN h.new_status = 'active' THEN 1 ELSE 0 END
+                                - CASE WHEN h.old_status = 'active' THEN 1 ELSE 0 END
+                   FROM status_history h
+                   WHERE h.at > %(lo)s AND h.at <= %(hi)s
+                     AND coalesce(h.kind, (SELECT r.kind FROM records r WHERE r.id = h.record_id))
+                         NOT IN ('source', 'part', 'embedding'))
+               -- each change at the end of its sub-step (the boundary at or after it), never past its step's end
+               SELECT least(date_bin(make_interval(secs => %(sub)s), t - interval '1 microsecond',
+                                     '1970-01-01 00:00:00+00') + make_interval(secs => %(sub)s),
+                            date_bin(make_interval(secs => %(step)s), t - interval '1 microsecond',
+                                     '1970-01-01 00:00:00+00') + make_interval(secs => %(step)s)) AS at,
+                      sum(d) AS d, count(*) AS rows
+               FROM change GROUP BY 1 ORDER BY 1""",
+            {"lo": lo, "hi": hi, "sub": sub, "step": CHECKPOINT_STEP}, prepare=False).fetchall()
+        step = timedelta(seconds=CHECKPOINT_STEP)
+        epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+        heavy: dict[datetime, int] = defaultdict(int)
+        for r in rows:  # each step's activity, by the step's end
+            heavy[epoch + -((epoch - r["at"]) // step) * step] += r["rows"]
+        out = []
+        for i, r in enumerate(rows):
+            n += r["d"]
+            end = epoch + -((epoch - r["at"]) // step) * step
+            last_of_step = i + 1 == len(rows) or epoch + -((epoch - rows[i + 1]["at"]) // step) * step != end
+            if heavy[end] > PASSAGE_WINDOW // 4 or (last_of_step and end <= hi):
+                out.append((min(r["at"], hi) if heavy[end] > PASSAGE_WINDOW // 4 else end, n))
+        if not out or out[-1][0] != hi:
+            out.append((hi, n))
+        return out
+
+    def _stamp_status_changes(self, batch: int = 50_000) -> int:
+        """Give every record with history and no `status_changed_at` its last change's time (migration 0043: the stamp
+        says which records changed after a moment), once per ledger. ReceiptDB has stamped every status change since
+        before 0.1, so there is nothing to do unless something else changed statuses: one check says so, reading the
+        history's records through its index and each record by key, and the pass stops there. When there is, the
+        records with history, `batch` at a time in a short transaction each, their last change from the history's
+        index, and only those without a stamp written. Returns the records stamped."""
+        if self.conn.execute("SELECT 1 FROM settings WHERE key = 'status_stamps_checked'").fetchone():
+            return 0
+        stamped = 0
+        if self.conn.execute(
+                """SELECT EXISTS (SELECT 1 FROM (SELECT DISTINCT record_id FROM status_history) h
+                                  JOIN records r ON r.id = h.record_id WHERE r.status_changed_at IS NULL) AS any""",
+                prepare=False).fetchone()["any"]:
+            after = ""
+            while True:
+                with self.conn.transaction():
+                    row = self.conn.execute(
+                        """WITH last AS (SELECT record_id, max(at) AS at FROM status_history WHERE record_id > %(after)s
+                                         GROUP BY record_id ORDER BY record_id LIMIT %(batch)s),
+                                u AS (UPDATE records r SET status_changed_at = last.at FROM last
+                                      WHERE r.id = last.record_id AND r.status_changed_at IS NULL RETURNING 1)
+                           SELECT (SELECT max(record_id) FROM last) AS last, (SELECT count(*) FROM u) AS n""",
+                        {"after": after, "batch": batch}, prepare=False).fetchone()
+                if row["last"] is None:
+                    break
+                stamped, after = stamped + row["n"], row["last"]
+        self.conn.execute("INSERT INTO settings (key, value) VALUES ('status_stamps_checked', now()::text) "
+                          "ON CONFLICT (key) DO NOTHING")
+        return stamped
+
+    def checkpoint_passages(self, settled: datetime, limit: int = 1_000_000) -> dict:
+        """Keep the exact passage count at checkpoint moments up to `settled` (finding GK-6; `_passages_at` reads
+        them): one at the end of every hour (`CHECKPOINT_STEP`) with activity since this ledger's last, and of every
+        sub-step of an hour heavier than a replay's window bound allows. The background worker's step
+        (`receiptdb.checkpoints`) and `receipt index checkpoints` call it with a moment no transaction still open
+        started at or before (`receiptdb.checkpoints.Settle`: so no late commit lands behind a checkpoint).
+
+        From the last checkpoint, or the ledger's start (nothing before its first record), or an archive's cut (one
+        pass in chunks, `_passages_by_pass`, since the archive took the history before it), it moves forward a window
+        at a time: up to `CHUNK` rows of activity, read in one statement and kept in one short transaction, so a
+        ledger's first checkpoints take as many short transactions as its size needs and an interrupted run carries on
+        from the last kept. Another process keeping this ledger's (an advisory lock) makes this one return at once.
+        Returns `written` (the moments) and `skipped` (why nothing was, or None)."""
+        if not self.conn.execute("SELECT pg_try_advisory_lock(hashtextextended('receiptdb.passage_totals.' "
+                                 "|| current_schema(), 0)) AS mine").fetchone()["mine"]:
+            return {"written": [], "skipped": "another process is writing this ledger's checkpoints"}
+        try:
+            row = self.conn.execute(
+                """SELECT (SELECT value::timestamptz FROM settings WHERE key = 'events_archived_before') AS cut,
+                          (SELECT at FROM passage_totals ORDER BY at DESC LIMIT 1) AS last,
+                          (SELECT n FROM passage_totals ORDER BY at DESC LIMIT 1) AS n,
+                          (SELECT min(created_at) FROM records) AS first""").fetchone()
+            written: list[datetime] = []
+            if row["last"] is None:
+                if row["cut"] is not None:
+                    if row["cut"] > settled:
+                        return {"written": [], "skipped": "the archive's cut is after the last settled moment"}
+                    last, n = row["cut"], self._passages_by_pass(row["cut"])
+                elif row["first"] is None or row["first"] > settled:
+                    last, n = settled, 0
+                else:
+                    last, n = row["first"] - timedelta(microseconds=1), 0  # nothing was written before
+                self.conn.execute("INSERT INTO passage_totals (at, n) VALUES (%s, %s) ON CONFLICT (at) DO NOTHING",
+                                  (last, n))
+                written.append(last)
+            else:
+                last, n = row["last"], row["n"]
+            step = timedelta(seconds=CHECKPOINT_STEP)
+            epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+            while len(written) < limit:
+                # the window: from `last`, to the step boundary before the CHUNK-th row of activity (or the one after
+                # it, for a step heavier than that), and never past `settled`
+                w = self.conn.execute(
+                    """SELECT least((SELECT created_at FROM records WHERE created_at > %(lo)s
+                                     ORDER BY created_at OFFSET %(chunk)s LIMIT 1),
+                                    (SELECT at FROM status_history WHERE at > %(lo)s ORDER BY at OFFSET %(chunk)s LIMIT 1))
+                                  AS full_at,
+                              least((SELECT min(created_at) FROM records WHERE created_at > %(lo)s),
+                                    (SELECT min(at) FROM status_history WHERE at > %(lo)s)) AS next""",
+                    {"lo": last, "chunk": CHUNK}, prepare=False).fetchone()
+                if w["next"] is None or w["next"] > settled:
+                    break
+                hi = settled if w["full_at"] is None else min(settled, w["full_at"])
+                boundary = epoch + ((hi - epoch) // step) * step
+                if boundary > last and boundary >= w["next"]:
+                    hi = boundary
+                elif hi < settled:  # one step heavier than CHUNK: all of it, to its end or `settled`
+                    hi = min(settled, epoch + -((epoch - w["next"]) // step) * step)
+                with self.conn.transaction():
+                    # the window's records from `records_created_id_idx`, by a bitmap scan (pages in order, read ahead):
+                    # for a window a sixth of the table the planner preferred a scan of all of it, so a ledger's first
+                    # checkpoints were quadratic in its size, and a plain index scan reads a cold heap page by page.
+                    # The worker's own transaction, never a request's.
+                    self.conn.execute("SELECT set_config('enable_seqscan', 'off', true), "
+                                      "set_config('enable_indexscan', 'off', true)")
+                    points = self._checkpoints_between(last, hi, n)
+                    self.conn.execute("INSERT INTO passage_totals (at, n) SELECT * FROM unnest(%s::timestamptz[], "
+                                      "%s::bigint[]) ON CONFLICT (at) DO NOTHING",
+                                      ([a for a, _ in points], [v for _, v in points]))
+                written += [a for a, _ in points]
+                last, n = points[-1]
+            # After the checkpoints, so a replay needn't wait for it: a record with history and no stamp (none
+            # ReceiptDB wrote) was counted as never changed; if the pass stamps any, the checkpoints are counted again
+            # at the next step.
+            if self._stamp_status_changes():
+                self.conn.execute("DELETE FROM passage_totals")
+                return {"written": [], "skipped": "status changes without a stamp were stamped: counting again"}
+            return {"written": written, "skipped": None}
+        finally:
+            self.conn.execute("SELECT pg_advisory_unlock(hashtextextended('receiptdb.passage_totals.' "
+                              "|| current_schema(), 0))")
 
     def _keyword_hits(self, weights: dict[str, float], vector: list[float], model: str, policy: Policy, depth: int,
                       meta: dict | None) -> tuple[list[Hit], set[str]]:
@@ -9729,6 +10121,10 @@ class Ledger:
 
     def _delete_archived(self, ids: list[int], cutoff, batch: int) -> None:
         """Delete archived events (by ID) and the status history before `cutoff`, a batch per transaction."""
+        with self.conn.transaction():
+            # A replay's checkpoints before the cut go first (GK-6, `_passages_at`): moving one forward reads the status
+            # history after it, which the cut takes. Those at or after it read only what stays.
+            self.conn.execute("DELETE FROM passage_totals WHERE at < %s", (cutoff,))
         for i in range(0, len(ids), batch):
             with self.conn.transaction():
                 self.conn.execute("DELETE FROM events WHERE id = ANY(%s)", (ids[i:i + batch],))

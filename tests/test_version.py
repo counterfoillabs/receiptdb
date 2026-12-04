@@ -133,15 +133,24 @@ def test_bump_version_takes_a_candidate_and_replaces_its_suffix(tmp_path):
         # The install pin: a candidate's lines name it exactly, in the wheel's spelling, and the release's name none
         want = "==" + v.replace("-rc.", "rc") if "-rc." in v else ""
         assert "NOT rebuilt" not in r.stderr, r.stderr
+        assert f"this release is `--version {v}`" in (tmp_path / "docs/ops/deploy.md").read_text()  # the Helm example moves
         for f in INSTALLS:
             text = (tmp_path / f).read_text()
             assert install_pins(text) and set(install_pins(text)) == {want}, (f, v, install_pins(text))
             if not want and f != "site/receiptdb/start/index.html":  # nothing else moved (the page's header holds hashes)
-                assert text == unpinned[f], f
+                expected = unpinned[f]
+                if f == "site/receiptdb/index.html":  # but the home page's links at a tag and its npm line, which follow v
+                    expected = re.sub(r"(counterfoillabs/receiptdb/(?:releases/tag|blob)/v)[^/\"]+", rf"\g<1>{v}",
+                                      expected).replace("@receiptdb/client@next", "@receiptdb/client")
+                assert text == expected, f
         guide = (tmp_path / "docs/getting-started.md").read_text()
         assert f'pip install "receiptdb[live,server,client,pdf,office]{want}"\n' in guide
         assert f"`pip install receiptdb{want}` is enough" in guide
-        assert f'<span id="pip-cmd">pip install "receiptdb[live]{want}"</span>' in (tmp_path / "site/receiptdb/index.html").read_text()
+        home = (tmp_path / "site/receiptdb/index.html").read_text()
+        assert f'<span id="pip-cmd">pip install "receiptdb[live]{want}"</span>' in home
+        assert f"<code>npm install @receiptdb/client{'@next' if want else ''}</code>" in home  # npm's `next` for a candidate
+        tagged = set(re.findall(r"counterfoillabs/receiptdb/(?:releases/tag|blob)/(v[^/\"]+)", home))
+        assert tagged <= {f"v{v}"}, tagged  # the site's links at a tag name the release's
         assert f"pip install &quot;receiptdb[live,server,client,pdf,office]{want}&quot;" in (tmp_path / "site/receiptdb/start/index.html").read_text()
         check = subprocess.run([sys.executable, str(tmp_path / "scripts/build-start.py"), "--check"], capture_output=True, text=True)
         assert check.returncode == 0, check.stdout + check.stderr  # /start is the bumped guide rendered

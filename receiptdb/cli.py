@@ -883,7 +883,7 @@ def _retention(led, args, skip_placed: bool = False) -> None:
 
 
 def _index(args) -> None:
-    """`receipt index build|status|prune`, for one schema or (Enterprise) every tenant's too."""
+    """`receipt index build|status|prune|checkpoints`, for one schema or (Enterprise) every tenant's too."""
     import time
 
     if getattr(args, "probe", False) and not args.dry_run:
@@ -913,6 +913,24 @@ def _index(args) -> None:
             continue
         led = attach_extensions(led)
         try:
+            if args.index_cmd == "checkpoints":
+                from .checkpoints import Settle
+                settled = Settle.wait(led.conn, args.wait)
+                if settled is None:
+                    s = Settle()
+                    s.marks.append(s.mark(led.conn))
+                    print(f"{schema}: no moment settled within {args.wait:g} s: held back by {s.holding(led.conn)}",
+                          file=sys.stderr)
+                    failed = True
+                    continue
+                r = led.checkpoint_passages(settled)
+                if r["skipped"]:
+                    say(schema, f"replay checkpoints not written: {r['skipped']}", written=0, skipped=r["skipped"])
+                else:
+                    say(schema, f"{plural(len(r['written']), 'replay checkpoint')} written"
+                                + (f", up to {r['written'][-1].isoformat()}" if r["written"] else " (up to date)"),
+                        written=len(r["written"]), last=r["written"][-1] if r["written"] else None)
+                continue
             state = led.ann_index_state(args.model)
             if args.index_cmd == "prune":
                 # What search reads (GH-12): retired passages, and vectors of models with no index, first; then the
@@ -1618,9 +1636,15 @@ def build_parser() -> argparse.ArgumentParser:
                                                     "or 0.1); 0 prunes whenever there's anything to prune")
     pr.add_argument("--full", action="store_true", help="check every live passage for one to take out of the full-text "
                                                         "index, not only the status changes since the last run")
-    for sp in (b, pr):
+    ck = index.add_parser("checkpoints", help="write the replay checkpoints (the exact passage count at each settled "
+                                             "hour) that point-in-time keyword and hybrid search read, up to now: what "
+                                             "the server does in the background, for a ledger no server runs against. "
+                                             "Safe to run any time")
+    ck.add_argument("--wait", type=float, default=60.0, metavar="SECONDS",
+                    help="how long to wait for the transactions open now to end, so that now is settled (default 60)")
+    for sp in (b, pr, ck):
         _json_arg(sp, "one JSON object per schema, for scripts")
-    for sp in (b, st, pr):
+    for sp in (b, st, pr, ck):
         sp.add_argument("--all-tenants", action="store_true",
                         help="this schema and every ReceiptDB Enterprise tenant's (the Helm job uses this)")
     embed_help = ("sentence-transformers model (default: $RECEIPTDB_EMBED_MODEL or BAAI/bge-small-en-v1.5; "

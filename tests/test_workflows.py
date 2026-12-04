@@ -389,7 +389,11 @@ def test_the_supply_chain_job_checks_the_lock_and_the_pins():
 @pytest.mark.skipif(not (ROOT / ".github/dependabot.yml").exists(), reason="the exports remove dependabot.yml")
 def test_dependabot_updates_four_ecosystems_monthly_grouped():
     cfg = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text())
-    updates = {u["package-ecosystem"]: u for u in cfg["updates"]}
+    # the docs site's npm entry is weekly (M6-04): Starlight and its plugins are 0.x and move together
+    (site,) = [u for u in cfg["updates"] if u.get("directory") == "/docs-site"]
+    assert site["package-ecosystem"] == "npm" and site["schedule"] == {"interval": "weekly"}
+    assert list(site["groups"].values()) == [{"applies-to": "version-updates", "update-types": ["minor", "patch"]}]
+    updates = {u["package-ecosystem"]: u for u in cfg["updates"] if u is not site}
     assert set(updates) == {"uv", "github-actions", "docker", "npm"}
     assert updates["docker"]["directories"] == ["/", "/ee"] and updates["npm"]["directory"] == "/clients/typescript"
     for eco, u in updates.items():
@@ -797,6 +801,8 @@ def community_copy() -> bool:
     (["docs/a.md"], "none", "false", "true"),
     (["docs/a.md", "receiptdb/x.py"], "success", "false", "true"),  # code in the push: the legs run
     (["docs/a.md", "README.md"], "success", "true", "true"),
+    (["docs-site/package-lock.json"], "success", "false", "true"),  # a Dependabot bump: the legs (test_exports reads docs-site/)
+    (["docs-site/prep.py", "docs/a.md"], "success", "false", "true"),
     (["internal/n.md"], "success", "false", "false"),  # G-40's own case, unchanged: nothing for any test to read
     (["README.md"], "success", "false", "false"),
 ])
@@ -1303,9 +1309,58 @@ def test_reference_runs_the_four_files_that_read_the_docs():
     assert ref["if"] == ("needs.changes.outputs.code == 'true' && needs.changes.outputs.tested == '' "
                          "&& needs.changes.outputs.docs_only == 'true'")
     runs = [str(s.get("run", "")) for s in ref["steps"]]
-    assert "python -m pytest -q tests/test_reference.py tests/test_version.py tests/test_config.py tests/test_changelog.py" in runs
+    assert ("python -m pytest -q tests/test_reference.py tests/test_version.py tests/test_config.py tests/test_changelog.py "
+            "tests/test_docs_site_prep.py") in runs
     assert any(r.startswith("uv sync --frozen --extra dev --extra server") for r in runs)
     assert ref["services"]["postgres"]["image"] == "pgvector/pgvector:pg17"
+
+
+def test_the_docs_site_workflow_builds_pull_requests_and_deploys_after_a_release_with_least_privilege():
+    """M6-04 piece 2: a pull request touching docs/ or docs-site/ builds this tree's docs and deploys nothing (`check`).
+    The deploy follows the Release workflow's successful run for a `v*` tag push, or a run by hand, in the public
+    repository only, one at a time: `build` reads (contents, and actions for the last deploy's artifact) and uploads;
+    `deploy` holds only pages and id-token and runs deploy-pages alone, then a clear message if it was refused."""
+    wf = load(WORKFLOWS / "docs-site.yml")
+    on = wf["on"]
+    assert "push" not in on and "workflow_dispatch" in on  # never a bare tag push: the release must have succeeded
+    assert on["workflow_run"] == {"workflows": ["Release"], "types": ["completed"]}
+    assert {"docs/**", "docs-site/**", ".github/workflows/docs-site.yml"} <= set(on["pull_request"]["paths"])
+    assert wf["permissions"] == {"contents": "read"} and wf["env"]["ASTRO_TELEMETRY_DISABLED"] == "1"
+    assert set(wf["jobs"]) == {"check", "build", "deploy"}
+    check, build, deploy = (wf["jobs"][j] for j in ("check", "build", "deploy"))
+    # the jobs' concurrency, not the workflow's: a Release run whose jobs skip takes no group a real deploy waits in
+    assert "concurrency" not in wf
+    assert build["concurrency"] == {"group": "pages-build", "cancel-in-progress": False}
+    assert deploy["concurrency"] == {"group": "pages-deploy", "cancel-in-progress": False}
+    assert check["concurrency"]["cancel-in-progress"] is True and "github.ref" in check["concurrency"]["group"]
+    assert check["if"] == "github.event_name == 'pull_request'" and "permissions" not in check
+    for cond in ("github.repository == 'counterfoillabs/receiptdb'", "github.event.workflow_run.conclusion == 'success'",
+                 "github.event.workflow_run.event == 'push'", "startsWith(github.event.workflow_run.head_branch, 'v')",
+                 "github.event_name == 'workflow_dispatch'"):
+        assert cond in build["if"], cond
+    assert build["permissions"] == {"contents": "read", "actions": "read"}
+    assert deploy["permissions"] == {"pages": "write", "id-token": "write"} and deploy["needs"] == "build"
+    assert deploy["if"] == "needs.build.outputs.deploy == 'true'"  # a candidate the docs don't take deploys nothing
+    assert build["outputs"]["deploy"] == "${{ steps.assemble.outputs.deploy }}"
+    assert deploy["environment"]["name"] == "github-pages"
+    (first, refused) = deploy["steps"]
+    assert first["uses"].startswith("actions/deploy-pages@") and refused["if"] == "failure()"
+    assert "::error::" in refused["run"] and "exit 1" in refused["run"]
+    for job in (check, build):
+        assert any(str(s.get("uses", "")).startswith("actions/setup-node@") for s in job["steps"])
+        for step in job["steps"]:
+            if str(step.get("uses", "")).startswith("actions/checkout@"):
+                assert step["with"]["persist-credentials"] is False
+    runs = [str(s.get("run", "")) for s in check["steps"]]
+    assert "npm ci" in runs and any(r.startswith("python3 docs-site/assemble.py --out _site --docs docs") for r in runs)
+    (checkout,) = [s for s in build["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]
+    assert checkout["with"]["fetch-depth"] == 0 and "default_branch" in checkout["with"]["ref"]
+    steps_ = [str(s.get("uses") or s.get("run")) for s in build["steps"]]
+    order = [next(i for i, s in enumerate(steps_) if key in s) for key in
+             ("npm ci", "docs-site/assemble.py --out _site --fetch-previous _previous", "actions/upload-pages-artifact@")]
+    assert order == sorted(order), steps_
+    (upload,) = [s for s in build["steps"] if str(s.get("uses", "")).startswith("actions/upload-pages-artifact@")]
+    assert upload["with"]["retention-days"] == 90 and upload["if"] == "steps.assemble.outputs.deploy == 'true'"
 
 
 @pytest.mark.skipif(not (WORKFLOWS / "docs-parity.yml").exists(), reason="the Community export has no parity workflow")
@@ -1334,7 +1389,9 @@ def test_the_merge_scripts_readers_are_workflows_that_run_on_the_pull_requests_i
         pytest.skip("no merge script in this tree")
     for name, file, paths in (("Secrets", "secrets.yml", None), ("Semgrep", "semgrep.yml", None), ("Site", "site.yml", {"site/**"}),
                               ("Security", "security.yml", {".github/**"}),
-                              ("Roadmap parity", "docs-parity.yml", {"internal/**", "docs/**", "README.md"})):
+                              ("Roadmap parity", "docs-parity.yml", {"internal/**", "docs/**", "README.md"}),
+                              ("Docs site", "docs-site.yml", {"docs/**", "docs-site/**", "scripts/check-anchors.py",
+                                                              ".github/workflows/docs-site.yml"})):
         if not (WORKFLOWS / file).exists():
             continue  # the Community export has neither site.yml nor docs-parity.yml, and the gate asks for neither there
         wf = load(WORKFLOWS / file)
@@ -1755,6 +1812,38 @@ def test_the_merge_script_asks_only_for_the_workflows_main_has(tmp_path, ran, ok
                        capture_output=True, text=True, timeout=60)
     assert (r.returncode == 0) == ok, r.stdout + r.stderr
     assert "Site" not in r.stderr and "Roadmap parity" not in r.stderr
+
+
+@pytest.mark.skipif(not (MERGE_ITEM.exists() and all(shutil.which(t) for t in ("git", "bash", "jq"))), reason="needs the merge script, git, bash and jq")
+@pytest.mark.parametrize("files,ran,missing", [
+    (["docs-site/prep.py"], ("Secrets", "Semgrep"), "Docs site"),
+    (["docs-site/prep.py"], ("Secrets", "Semgrep", "Docs site"), ""),
+    (["receiptdb/x.py", "docs/a.md"], ("Secrets", "Semgrep", "Roadmap parity"), "Docs site"),
+    (["scripts/check-anchors.py"], ("Secrets", "Semgrep"), "Docs site"),
+    (["site/index.html"], ("Secrets", "Semgrep", "Site"), ""),  # the website isn't the docs site
+])
+def test_the_merge_script_asks_for_the_docs_site_build_where_main_has_it(tmp_path, files, ran, missing):
+    """M6-04 piece 2: a branch touching docs/, docs-site/, check-anchors.py or the workflow needs a green Docs site run
+    on its tip, where main has docs-site.yml."""
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    repo = scratch(tmp_path)
+    git(repo, "branch", "-M", "main")
+    commit(repo, ".github/workflows/docs-site.yml")
+    git(repo, "remote", "add", "origin", str(remote))
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-qb", "b")
+    tip = commit(repo, *files)
+    git(repo, "push", "-q", "origin", "b")
+    git(repo, "checkout", "-q", "main")
+    code = not files[0].startswith("site/")  # site/ alone has no CI run; the rest is code to the gate
+    runs = [{"workflowName": "CI", "databaseId": 5, "status": "completed", "conclusion": "success"}] if code else []
+    gh = fixtures(tmp_path, {tip: runs + read_green(*ran)}, {5: green()})
+    r = subprocess.run(["bash", str(MERGE_ITEM), "b"], cwd=repo, env={**os.environ, **GIT_IDENTITY, **gh},
+                       capture_output=True, text=True, timeout=60)
+    assert (r.returncode == 0) == (not missing), r.stdout + r.stderr
+    if missing:
+        assert f"have not run green on its tip {tip[:7]}: {missing}\n" in r.stderr, r.stderr
 
 
 @pytest.mark.skipif(not (MERGE_ITEM.exists() and all(shutil.which(t) for t in ("git", "bash", "jq"))), reason="needs the merge script, git, bash and jq")

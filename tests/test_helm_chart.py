@@ -550,13 +550,13 @@ def test_the_service_monitor_is_opt_in_and_carries_the_metrics_token():
     assert "authorization" not in endpoint
 
 
-# The deployment recipes in docs/ops/helm.md (M4-21, inside M6-24): each one's values rendered against the chart, so
+# The deployment recipes in docs/ops/deploy.md (M4-21, inside M6-24): each one's values rendered against the chart, so
 # a recipe can only name values the chart takes and say what the rendered chart does.
-RECIPES = (CHART.parents[2] / "docs" / "ops" / "helm.md").read_text()
+RECIPES = (CHART.parents[2] / "docs" / "ops" / "deploy.md").read_text()
 
 
 def recipe(heading: str, language: str) -> list[str]:
-    """The fenced blocks of one language under a `## ` heading of docs/ops/helm.md."""
+    """The fenced blocks of one language under a `## ` heading of docs/ops/deploy.md."""
     section = RECIPES.split(f"\n## {heading}\n", 1)[1].split("\n## ", 1)[0]
     return re.findall(rf"```{language}\n(.*?)```", section, flags=re.S)
 

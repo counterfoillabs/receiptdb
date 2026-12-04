@@ -502,7 +502,8 @@ def test_the_cli_waits_for_the_lock_and_says_honestly_when_it_cannot(small, monk
             cli.main(["--schema", led.schema(), "index", "prune"])
         assert e.value.code == 4  # EXIT_PARTIAL: something changed, not all (75 says nothing changed)
         assert "30 passages still to take out of what search reads" in capsys.readouterr().err
-    finally:
+    finally:  # unlocked before closing: a closed session's lock goes a moment later, and the schema's next run is busy
+        holder.execute("SELECT pg_advisory_unlock_all()")
         holder.close()
 
 

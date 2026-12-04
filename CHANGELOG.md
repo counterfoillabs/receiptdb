@@ -2,7 +2,7 @@
 
 All notable changes to ReceiptDB and ReceiptDB Enterprise. Both share one version number; each is released on its own. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
-[Semantic Versioning](https://semver.org/) under the rules in [docs/versioning.md](docs/versioning.md): a deprecation is
+[Semantic Versioning](https://semver.org/) under the rules in [docs/stability.md](docs/stability.md#versioning-and-deprecation): a deprecation is
 listed under **Deprecated**, naming the thing in backticks, in the release that announces it, one minor or more before
 the major that removes it. How releases are made and supported is [docs/releases.md](docs/releases.md).
 
@@ -106,6 +106,14 @@ the major that removes it. How releases are made and supported is [docs/releases
 - Nothing is deprecated.
 
 ### Fixed
+- A point-in-time keyword or hybrid search finds a passage retracted since by a word only it carries: each word is
+  weighed over the passages active at that moment, not those active now, so the word is no longer dropped from the
+  query, and a replay ranks as a search at that moment would have; the same moment always weighs the same. Migration
+  0043 keeps hourly checkpoints of those counts, which the server writes in the background (and `receipt index
+  checkpoints`, new, for a ledger no server runs against), indexes the status history by time for them, and makes every
+  status change carry `status_changed_at` (locks: `records` in SHARE ROW EXCLUSIVE mode for the moment of a trigger's
+  creation, then `status_history` in SHARE mode while the index builds: writes wait, reads don't). Until a moment has a
+  checkpoint near it, a replay of a large ledger answers 503 `ReplayNotReady` with `Retry-After`.
 - **The change feed's positions carry on after an archive that takes every event.** `receipt archive-events` on a
   ledger with no event younger than the 183-day floor removed every event, and the feed's internal positions started
   again at 1. Cursors are event IDs, so a `GET /v1/events` poller or a webhook endpoint missed nothing; a consumer

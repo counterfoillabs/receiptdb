@@ -9,6 +9,7 @@
       "receiptdb/answerdiff.py": 0,
       "receiptdb/apikeys.py": 0,
       "receiptdb/cache.py": 0,
+      "receiptdb/checkpoints.py": 0,
       "receiptdb/chunking.py": 0,
       "receiptdb/cli.py": 0,
       "receiptdb/client.py": 0,

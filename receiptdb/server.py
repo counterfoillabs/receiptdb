@@ -41,8 +41,8 @@ from pydantic_core import PydanticUndefined as Undefined
 
 from . import ledger as ledger_module
 from . import responses as R
-from . import config, dbwatch, incarnation, logs, migrate, pooling, replication, search_retirement, status_counts
-from . import tracing
+from . import checkpoints, config, dbwatch, incarnation, logs, migrate, pooling, replication, search_retirement
+from . import status_counts, tracing
 
 try:
     from . import metrics as _metrics
@@ -61,6 +61,7 @@ from .ledger import (
     CascadeBusyError,
     CascadeContentionError,
     CascadeTimeoutError,
+    ReplayNotReady,
     DeferredErasureError,
     KeyStoreBehindError,
     KeyStoreUnavailableError,
@@ -1572,6 +1573,7 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
             _check_index(schema_name)  # say so when a ledger has outgrown exact search (H-005)
         app.state.search_retirement.track([schema, *tenants])  # the daily full walk reaches a quiet ledger too (GH-12)
         watch = app.state.incarnation_watch = start_incarnation_watch()  # a crash or failover while it runs (M5-10)
+        checkpoint_worker = app.state.checkpoint_worker = start_checkpoint_worker()  # replays' totals (GK-6)
         # Push lifecycle events (ADR-0028): the default schema's endpoint from the environment, and each tenant's
         # (Enterprise), by one scheduler on direct connections: its rounds hold session locks, never through the pooler.
         scheduler = None
@@ -1630,6 +1632,7 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
                 worker.stop()
             watch.stop()
             app.state.incarnation_watch = None
+            checkpoint_worker.stop()
             app.state.database_watch.stop()
             if scheduler:
                 scheduler.stop()
@@ -2168,6 +2171,13 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
         return JSONResponse({"error": "CascadeTimeout", "detail": str(e)}, status_code=504)
     app.add_exception_handler(CascadeTimeoutError, cascade_timeout)
 
+    def replay_not_ready(request, e: ReplayNotReady):
+        """A point-in-time keyword or hybrid search whose moment has no replay checkpoint near enough yet (GK-6): the
+        background worker writes one an hour, so a retry later succeeds; nothing was read past the bound."""
+        return JSONResponse({"error": "ReplayNotReady", "detail": str(e)}, status_code=503,
+                            headers={"Retry-After": str(int(checkpoints.CHECKPOINT_SECONDS))})  # the worker's next step
+    app.add_exception_handler(ReplayNotReady, replay_not_ready)
+
     def cascade_contention(request, e: CascadeContentionError):
         return JSONResponse({"error": "CascadeContention", "detail": str(e)}, status_code=409, headers={"Retry-After": "5"})
     app.add_exception_handler(CascadeContentionError, cascade_contention)
@@ -2345,6 +2355,24 @@ def create_app(dsn: "config.Dsn | None" = None, schema: str | None = None, api_k
         watch.tick()  # the first reading now: the gauges and any warning from the start
         watch.start()
         return watch
+
+    def start_checkpoint_worker() -> "checkpoints.CheckpointWorker":
+        """The replay checkpoints' writer (receiptdb/checkpoints.py, finding GK-6): every ledger's (the default schema's
+        and every tenant's) exact passage count at each settled hour, on a direct connection per ledger and step, so a
+        point-in-time search reads its total from one without writing or scanning anything itself."""
+        def ledgers() -> list[str]:
+            if app.state.tenant_list is None:
+                return [schema]
+            with pooled() as conn:
+                return [schema, *(s for _, s in app.state.tenant_list(conn))]
+
+        def lease():
+            return pooling.connect(direct_dsn, autocommit=True, row_factory=dict_row,
+                                   application_name="receiptdb-checkpoints")
+
+        worker = checkpoints.CheckpointWorker(lambda name: Ledger.connect(direct_dsn, name), lease, ledgers)
+        worker.start()
+        return worker
 
     def start_incarnation_watch() -> "incarnation.IncarnationWatch":
         """Read the database's incarnation every RECEIPTDB_INCARNATION_CHECK_SECONDS through the pool (D11), and on a
@@ -4427,7 +4455,7 @@ def _mark_stability(app: FastAPI) -> None:
                 if isinstance(operation, dict) and (tier := route_tier(method, path)):
                     operation["x-stability"] = tier
                 if isinstance(operation, dict) and (name := DEPRECATED_ROUTES.get(f"{method.upper()} {path}")):
-                    since, removal, _ = DEPRECATIONS[name]  # M6-02: the policy's marks, docs/versioning.md
+                    since, removal, _ = DEPRECATIONS[name]  # M6-02: the policy's marks, docs/stability.md
                     operation["deprecated"] = True
                     operation["x-deprecated-since"], operation["x-removal"] = since, removal
                 if isinstance(operation, dict):

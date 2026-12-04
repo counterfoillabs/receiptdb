@@ -3909,6 +3909,7 @@
     }
   },
   "info": {
+    "description": "The HTTP API of a ReceiptDB server. This reference covers the stable routes, whose contract holds within 1.x; every\nroute a server exposes, beta ones included, with the scope each needs, is in\n[all routes and scopes](https://docs.receiptdb.ai/1.0/http-api/).\n\n**Base URL.** Your server's own address: `receipt serve` listens on port 8321 (`http://localhost:8321` on your own\nmachine). The routes are under `/v1`, and the probes (`/health`, `/ready`) at the root. So is `/metrics`, the\nPrometheus scrape, where `prometheus_client` is installed (the images and the `server` extra include it); it takes\nits own token ([monitoring](https://docs.receiptdb.ai/1.0/ops/monitoring/)). Behind a proxy that strips a path\nprefix, add the prefix ([behind a path prefix](https://docs.receiptdb.ai/1.0/ops/deploy/#behind-a-path-prefix)).\n\n**Authentication.** Send the API key as a bearer token: `Authorization: Bearer <your key>`. In Community the key\n(`RECEIPTDB_API_KEY`) has every scope over the default schema; in Enterprise a scoped key or an SSO token carries\n`read`, `write`, `audit` or `admin`. Keep the key on a server, never in a browser page.\n\nStart with [Building on the API](https://docs.receiptdb.ai/1.0/building-on-the-api/); what may change, and how, is\n[Stability and versioning](https://docs.receiptdb.ai/1.0/stability/).\n",
     "stability": "stable",
     "title": "ReceiptDB"
   },

@@ -1,6 +1,7 @@
 """Keyword and hybrid search: exact terms embeddings blur, under exactly the same policy."""
 
 import json
+import math
 import random
 import re
 from datetime import datetime, timedelta, timezone
@@ -83,6 +84,170 @@ def test_keyword_search_excludes_quarantined_retracted_and_expired(led):
     live = add(led, "Zanzibar protocol, current edition.", OPEN, emb)
     found = [h.record_id for h in led.search("Zanzibar protocol", emb, Policy(), k=10, mode="keyword")]
     assert found == [live] and retracted not in found
+
+
+def _retracted_since(led, emb):
+    """A passage with a term no other passage carries, retracted after a moment it was active: (its ID, the moment)."""
+    for i in range(6):
+        add(led, f"Clause {i} covers indemnity and ordinary terms.", OPEN, emb, uri=f"doc://pit/{i}")
+    gone = add(led, "Clause 9 covers indemnity and the quokka exception.", OPEN, emb, uri="doc://pit/gone")
+    at = led.conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+    led.retract("doc://pit/gone", "withdrawn")
+    return gone, at
+
+
+@pytest.mark.parametrize("mode", ["keyword", "hybrid"])
+def test_point_in_time_search_finds_a_term_only_a_since_retracted_passage_carries(led, mode):
+    """GK-6: replayed as of a moment the passage was active, its own unique term finds it, ranked first (Flat: the
+    vector can't tell passages apart, so hybrid's vector list alone wouldn't put it there). Before the fix the term's
+    active count was 0, so the term was dropped and the keyword list came back empty. A current search still leaves
+    the retracted passage out."""
+    emb = Flat()
+    gone, at = _retracted_since(led, emb)
+    pit = Policy(point_in_time=True, as_of=at)
+    assert [h.record_id for h in led.search("quokka", emb, pit, k=3, mode=mode)][:1] == [gone]
+    assert gone in [h.record_id for h in led.search("indemnity quokka", emb, pit, k=3, mode=mode)]  # with a common term
+    assert gone not in [h.record_id for h in led.search("quokka", emb, Policy(), k=10, mode=mode)]
+
+
+def test_current_keyword_weights_are_unchanged_and_cached_apart(led):
+    """A current search weighs terms over the passages active now, exactly as before GK-6; a replay over those active
+    at its moment; and neither's cached counts ever answer the other's, nor one moment's another's, in any order."""
+    from receiptdb import ledger as ledger_mod
+    emb = Flat()
+    _, at = _retracted_since(led, emb)
+    later = led.conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+    terms = ["quokka", "indemn", "claus"]
+    n = led.conn.execute("SELECT count(*) AS n FROM records WHERE fts IS NOT NULL AND status = 'active'").fetchone()["n"]
+
+    def bm25(n, df):
+        return math.log(1 + (n - df + 0.5) / (df + 0.5))
+
+    current = {"indemn": bm25(n, 6), "claus": bm25(n, 6)}  # quokka: in no active passage, so no weight
+    expected = {None: current, at: {"quokka": bm25(n + 1, 1), "indemn": bm25(n + 1, 7), "claus": bm25(n + 1, 7)},
+                later: current}  # after the retraction: the replay's counts are the current ones
+    for order in ([None, at, later], [at, later, None], [later, None, at]):
+        ledger_mod._DF_CACHE.clear()
+        for _ in range(2):  # counted, then from the cache
+            for moment in order:
+                assert led._idf(terms, at=moment) == pytest.approx(expected[moment]), (order, moment)
+
+
+def _zebra(led, emb):
+    """Fable's GK-6 review probe: twenty drafts carrying "zebra", retracted, then one active zebra passage X, three
+    walrus notes and padding. Now, "zebra" is the rarer word; counted over every passage, "walrus" would be."""
+    for i in range(20):
+        add(led, f"Draft {i} zebra filler{i}", OPEN, emb, uri=f"doc://old/{i}")
+    for i in range(20):
+        led.retract(f"doc://old/{i}", "withdrawn")
+    x = add(led, "Final zebra clause", OPEN, emb, uri="doc://x")
+    for i in range(3):
+        add(led, f"Note {i} walrus", OPEN, emb, uri=f"doc://y/{i}")
+    for i in range(30):
+        add(led, f"padding text number{i}", OPEN, emb, uri=f"doc://pad/{i}")
+    return x
+
+
+@pytest.mark.parametrize("mode", ["keyword", "hybrid"])
+def test_a_replay_as_of_now_ranks_as_a_current_search(led, mode):
+    """Retracted history doesn't reweigh a replay (Fable's review of GK-6): as of now, the replay's order is the
+    current search's, X first, though twenty retracted drafts carry its word."""
+    from receiptdb import ledger as ledger_mod
+    emb = Flat()
+    x = _zebra(led, emb)
+    now = led.conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+    ledger_mod._DF_CACHE.clear()
+    current = [h.record_id for h in led.search("zebra walrus", emb, Policy(), k=4, mode=mode)]
+    replay = [h.record_id for h in led.search("zebra walrus", emb, Policy(point_in_time=True, as_of=now), k=4, mode=mode)]
+    assert replay == current and (mode == "hybrid" or current[0] == x)  # hybrid: the vector can't tell them apart
+
+
+@pytest.mark.parametrize("mode", ["keyword", "hybrid"])
+def test_later_ingest_does_not_reorder_an_earlier_replay(led, mode):
+    """A replay's weights are its moment's: forty walrus passages written after `as_of` (and a word only they carry)
+    change neither its order nor its weights, counted afresh."""
+    from receiptdb import ledger as ledger_mod
+    emb = Flat()
+    _zebra(led, emb)
+    at = led.conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+    pit = Policy(point_in_time=True, as_of=at)
+    ledger_mod._DF_CACHE.clear()
+    before = [h.record_id for h in led.search("zebra walrus", emb, pit, k=4, mode=mode)]
+    weights = led._idf(["zebra", "walrus", "numbat"], at=at)
+    for i in range(40):
+        add(led, f"Later {i} walrus again numbat", OPEN, emb, uri=f"doc://later/{i}")
+    ledger_mod._DF_CACHE.clear()
+    assert [h.record_id for h in led.search("zebra walrus", emb, pit, k=4, mode=mode)] == before
+    assert led._idf(["zebra", "walrus", "numbat"], at=at) == weights and "numbat" not in weights
+
+
+def _warm_then_written(led, emb):
+    """Fable's repro of GK-6's third review: 50 passages, the moment `mid`, a current search's counts cached, then
+    1,000 passages more. Returns `mid`."""
+    for i in range(50):
+        add(led, f"Clause {i} covers indemnity terms.", OPEN, emb, uri=f"doc://warm/{i}")
+    mid = led.conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+    led._idf(["indemn", "claus"])  # the current total, cached: 50
+    src = led.put_source("later", "doc://warm/later", OPEN)
+    led.derive_many([{"kind": "chunk", "payload": f"Later clause {i} on indemnity.", "inputs": [src],
+                      "transform": "t@1"} for i in range(1_000)])
+    return mid
+
+
+def test_a_replay_after_writes_past_a_cached_total_weighs_its_own_moment(led):
+    """The replay's total is counted with its correction, never taken from the current cache: with the current total
+    cached at 50, the 1,000 passages written since were taken away without having been added (n = -950: a math
+    domain error). Its weights are those of the 50 passages there were at `mid`."""
+    emb = Flat()
+    mid = _warm_then_written(led, emb)
+    weights = led._idf(["indemn", "claus"], at=mid)
+    assert weights == pytest.approx({"indemn": math.log(1 + 0.5 / 50.5), "claus": math.log(1 + 0.5 / 50.5)})
+
+
+def test_a_sampled_total_never_weighs_a_term_past_the_total(led, monkeypatch):
+    """The current search's sampled path (a table over `_DF_SAMPLE_ROWS`, forced here) can count fewer passages than a
+    term's matches; the total is then raised to the largest count, so no weight is negative or a math domain error. A
+    replay never samples: as of now, over the same passages, it weighs them exactly."""
+    from receiptdb import ledger as ledger_mod
+    monkeypatch.setattr(ledger_mod, "_DF_SAMPLE_ROWS", -2)  # reltuples is -1 on a table never analysed
+    emb = Flat()
+    _warm_then_written(led, emb)
+    now = led.conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+    ledger_mod._DF_CACHE.clear()
+    current = led._idf(["indemn", "claus", "later"])
+    assert current and all(w >= 0 for w in current.values()), current
+    n = 1_050  # every passage is active now, and each carries "indemn" and "claus"; 1,000 carry "later"
+    assert led._idf(["indemn", "claus", "later"], at=now) == pytest.approx(
+        {"indemn": math.log(1 + 0.5 / (n + 0.5)), "claus": math.log(1 + 0.5 / (n + 0.5)),
+         "later": math.log(1 + (n - 1_000 + 0.5) / 1_000.5)})
+
+
+def test_a_replays_weights_stay_put_through_a_later_ingest_over_the_sampling_threshold(led, monkeypatch):
+    """A point-in-time replay is an audit answer: the same moment weighs the same whatever is written later. With the
+    sampled path forced (every table over the threshold), 2,000 passages written after `mid`, sharing its terms, leave
+    the replay's weights as they were and exact, as the current search's weights move (Fable's GK-6 review: a sampled
+    total corrected afresh gave a moment with 1,000 passages n = 37,100, and moved with a later 8,000-passage ingest)."""
+    from receiptdb import ledger as ledger_mod
+    monkeypatch.setattr(ledger_mod, "_DF_SAMPLE_ROWS", -2)
+    src = led.put_source("first", "doc://stable/first", OPEN)
+    led.derive_many([{"kind": "chunk", "payload": f"Clause {i} covers indemnity{' and quokka' if i < 10 else ''}.",
+                      "inputs": [src], "transform": "t@1"} for i in range(1_000)])
+    led.retract_ids(led.derive_many([{"kind": "chunk", "payload": f"Withdrawn clause {i} on indemnity.",
+                                      "inputs": [src], "transform": "t@2"} for i in range(100)]), "withdrawn")
+    mid = led.conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+    terms = ["indemn", "claus", "quokka"]
+    ledger_mod._DF_CACHE.clear()
+    before = led._idf(terms, at=mid)
+    n = 1_000
+    assert before == pytest.approx({"indemn": math.log(1 + 0.5 / (n + 0.5)), "claus": math.log(1 + 0.5 / (n + 0.5)),
+                                    "quokka": math.log(1 + (n - 10 + 0.5) / 10.5)})
+    later = led.put_source("later", "doc://stable/later", OPEN)
+    led.retract_ids(led.derive_many([{"kind": "chunk", "payload": f"Later clause {i} on indemnity and quokka.",
+                                      "inputs": [later], "transform": "t@3"} for i in range(2_000)])[:500], "later")
+    led.conn.execute("ANALYZE records")
+    ledger_mod._DF_CACHE.clear()
+    assert led._idf(terms, at=mid) == before
+    assert led._idf(terms) != pytest.approx(led._idf(terms, at=mid))  # the current weights moved
 
 
 def test_erased_text_is_not_keyword_searchable(led):

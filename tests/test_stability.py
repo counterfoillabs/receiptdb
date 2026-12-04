@@ -204,7 +204,7 @@ def test_experimental_warns_once_per_process():
     assert "experimental" in str(caught[0].message) and "docs/stability.md" in str(caught[0].message)
 
 
-# --- the deprecation mechanism (M6-02, docs/versioning.md): every mark below is a test double, nothing real is deprecated
+# --- the deprecation mechanism (M6-02, docs/stability.md's versioning section): every mark below is a test double, nothing real is deprecated
 
 @pytest.fixture
 def clean_deprecations():
@@ -233,7 +233,7 @@ def test_deprecated_warns_once_per_name(clean_deprecations):
                for w in caught)
     first, second = str(caught[0].message), str(caught[1].message)
     assert "thing is deprecated since 1.2.0" in first and "removed in 2.0.0" in first and "use other_thing" in first
-    assert "no replacement" in second and "docs/versioning.md" in first
+    assert "no replacement" in second and "docs/stability.md" in first
 
 
 def test_an_operator_can_filter_the_projects_warning_alone(clean_deprecations):
@@ -381,11 +381,13 @@ def test_every_deprecation_is_in_the_changelog(clean_deprecations):
         "GET /v1/test-deprecated"]
 
 
-def test_the_versioning_page_is_linked_and_states_the_mechanism():
-    page = (ROOT / "docs" / "versioning.md").read_text()
-    for inbound in ("README.md", "docs/getting-started.md", "docs/stability.md", "docs/building-on-the-api.md",
+def test_the_versioning_section_is_linked_and_states_the_mechanism():
+    # versioning and deprecation is a section of the stability page (merged 2026-12-04; the old URL redirects)
+    page = (ROOT / "docs" / "stability.md").read_text()
+    assert not (ROOT / "docs" / "versioning.md").exists() and "\n## Versioning and deprecation\n" in page
+    for inbound in ("README.md", "docs/getting-started.md", "docs/building-on-the-api.md",
                     "scripts/community/CONTRIBUTING.md" if (ROOT / "scripts/community").exists() else "CONTRIBUTING.md"):  # the export's is at the root
-        assert "versioning.md" in (ROOT / inbound).read_text(), f"{inbound} must link docs/versioning.md"
+        assert "stability.md" in (ROOT / inbound).read_text(), f"{inbound} must link docs/stability.md"
     assert "(roadmap M6-02)" not in (ROOT / "docs" / "stability.md").read_text()  # the sentence became the link
     for term in ("ReceiptDeprecationWarning", "receiptdb.deprecation", "x-deprecated-since", "x-removal",
                  "[deprecated since", "Deprecated", "SECURITY.md#supported-versions"):
@@ -405,8 +407,8 @@ def test_the_changelog_parity_runs_both_ways(clean_deprecations):
     assert stability.unregistered_deprecations(old) == []
 
 
-def test_the_versioning_page_states_the_notice_the_filter_and_the_security_exception():
-    page = " ".join((ROOT / "docs" / "versioning.md").read_text().split())
+def test_the_versioning_section_states_the_notice_the_filter_and_the_security_exception():
+    page = " ".join((ROOT / "docs" / "stability.md").read_text().split())
     for words in ("at least two minor releases and never less than three months",
                   "works unchanged in every later 1.x release",
                   "-W default::receiptdb.stability.ReceiptDeprecationWarning",

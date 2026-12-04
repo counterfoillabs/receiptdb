@@ -33,7 +33,7 @@ def fresh(schema: str = SCHEMA) -> Ledger:
 def test_fresh_database_records_the_schema_version():
     led = fresh()
     led.init_schema()
-    assert migrate.version(led.conn) == migrate.latest_version() == 42  # the 0.4 baseline plus migrations 0002 to 0042
+    assert migrate.version(led.conn) == migrate.latest_version() == 43  # the 0.4 baseline plus migrations 0002 to 0043
     row = led.conn.execute("SELECT applied_by FROM schema_versions WHERE component = 'core'").fetchone()
     assert row["applied_by"] == __version__
 
@@ -1064,7 +1064,7 @@ def test_migration_0032_adds_the_incarnation_marker():
         led.conn.execute("DROP TABLE incarnation")
         led.conn.execute("UPDATE schema_versions SET version = 31, ddl_hash = 'old' WHERE component = 'core'")
         led.init_schema()
-        assert migrate.version(led.conn) == migrate.latest_version() == 42
+        assert migrate.version(led.conn) == migrate.latest_version() == 43
         assert led.conn.execute("SELECT relpersistence AS p FROM pg_class WHERE oid = 'incarnation'::regclass"
                                 ).fetchone()["p"] == "u"
         # Empty after the upgrade: 0033's feed has a marker of its own (`feed_floor`), so nothing claims this one
@@ -1099,7 +1099,7 @@ def test_migration_0033_adds_the_feed_fork_and_an_upgrade_isnt_a_fork():
         led.conn.execute("DELETE FROM settings WHERE key IN ('feed_floor', 'feed_forks')")
         led.conn.execute("UPDATE schema_versions SET version = 32, ddl_hash = 'old' WHERE component = 'core'")
         led.init_schema()
-        assert migrate.version(led.conn) == migrate.latest_version() == 42
+        assert migrate.version(led.conn) == migrate.latest_version() == 43
         assert led.conn.execute("SELECT value FROM settings WHERE key = 'feed_floor'").fetchone()["value"] == "0"
         assert led.conn.execute("SELECT pg_sequence_last_value('feed_floor') AS v").fetchone()["v"] == 0
         assert led.conn.execute("SELECT relpersistence AS p FROM pg_class WHERE oid = 'feed_floor'::regclass"
@@ -1189,6 +1189,44 @@ def test_migration_0036_marks_a_running_ledger_current_and_a_postgres_start_fork
         forks = led.feed_forks()
         assert len(forks) == 2
         assert led.conn.execute("SELECT max(id) AS m FROM events").fetchone()["m"] > forks[1]["floor"]
+    finally:
+        led.close()
+
+
+def test_migration_0043_keeps_replay_checkpoints_and_indexes_the_status_history_by_time():
+    """GK-6: a 42 database gets `passage_totals` (a replay's checkpoints, empty), `status_history_at_idx`, which
+    carries every column moving a checkpoint reads, so that read is an index-only scan, and a stamp on every status
+    change (`records_status_stamped`); 0043 runs again from its start harmlessly. A reset drops the checkpoints with the ledger's other tables."""
+    led = fresh("receipt_test_migrate_0043")
+    try:
+        led.init_schema()
+        led.conn.execute("DROP INDEX status_history_at_idx; DROP TABLE passage_totals")            # as before 0043
+        led.conn.execute("UPDATE schema_versions SET version = 42, ddl_hash = 'old' WHERE component = 'core'")
+        led.init_schema()
+        assert migrate.version(led.conn) == migrate.latest_version()
+        _, _, ddl = next(m for m in migrate.migrations() if m[0] == 43)
+        with led.conn.transaction():
+            led.conn.execute(ddl)  # again from its start
+        assert led.conn.execute("SELECT count(*) AS n FROM passage_totals").fetchone()["n"] == 0
+        src = led.put_source("a document", "doc://a", {"trust": "verified", "license": "internal"})
+        led.derive("chunk", "a passage", [src], "t@1")
+        at = led.conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+        led.retract("doc://a", "withdrawn")
+        later = led.conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+        # a status change that leaves the stamp unset gets one (`records_status_stamped`)
+        led.conn.execute("UPDATE records SET status = 'active', status_changed_at = NULL WHERE status = 'retracted'")
+        assert led.conn.execute("SELECT count(*) AS n FROM records WHERE status_changed_at IS NULL AND id IN "
+                                "(SELECT record_id FROM status_history)").fetchone()["n"] == 0
+        with led.conn.transaction(force_rollback=True):
+            led.conn.execute("SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off")
+            plan = json.dumps(led.conn.execute(
+                """EXPLAIN (FORMAT JSON) SELECT sum(CASE WHEN new_status = 'active' THEN 1 ELSE 0 END), max(kind),
+                          max(old_status), max(seq), max(record_id)
+                   FROM status_history WHERE at > %s AND at <= %s""", (at, later)).fetchone())
+        assert '"Index Only Scan"' in plan and "status_history_at_idx" in plan, plan
+        led.conn.execute("INSERT INTO passage_totals VALUES (now(), 1)")
+        led.init_schema(reset=True)
+        assert led.conn.execute("SELECT count(*) AS n FROM passage_totals").fetchone()["n"] == 0
     finally:
         led.close()
 

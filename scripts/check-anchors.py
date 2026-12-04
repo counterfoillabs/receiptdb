@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Fail on a Markdown link whose #anchor names no heading in the file it points to (GitHub's slugs). Run from the
-tree to check: the export runs it on its copy, `python scripts/check-anchors.py` checks the repository."""
+"""Fail on a Markdown link whose #anchor names no heading in the file it points to (GitHub's slugs), or has a capital
+(GitHub's slugs and the docs site's are lowercase, and a browser matches a fragment by case). Run from the tree to check:
+the export runs it on its copy, `python scripts/check-anchors.py` checks the repository."""
 import pathlib
 import re
 import sys
@@ -36,6 +37,8 @@ def main() -> int:
     for f in pathlib.Path(".").rglob("*.md"):
         if {"node_modules", ".venv", "internal", "research", "site"} & set(f.parts):
             continue
+        if f.parts[:3] == ("docs-site", "src", "content") or f.parts[:2] in {("docs-site", "generated"), ("docs-site", "dist")}:
+            continue  # docs-site/prep.py's copies of docs/ and the build's output
         for link, frag in re.findall(r"\]\(([^)#\s]*)#([^)\s]+)\)", f.read_text(errors="replace")):
             if link.startswith(("http://", "https://", "mailto:")):
                 continue
@@ -44,7 +47,9 @@ def main() -> int:
                 continue  # a missing file is the other check's
             if target not in cache:
                 cache[target] = anchors(target)
-            if frag.lower() not in cache[target]:
+            if frag != frag.lower():  # GitHub's slugs and the docs site's are lowercase; a browser matches by case
+                bad.append(f"{f}: {link}#{frag} (an anchor with a capital)")
+            elif frag not in cache[target]:
                 bad.append(f"{f}: {link}#{frag}")
     print("\n".join(bad))
     return 1 if bad else 0

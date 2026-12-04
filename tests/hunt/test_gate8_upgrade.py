@@ -20,7 +20,6 @@ def test_the_migrations_from_0_6_are_numbered_without_a_gap_and_the_upgrade_note
     `docs/ops/upgrading.md` names the latest as the recorded schema version."""
     versions = [v for v, _, _ in migrate.migrations()]
     assert versions == list(range(2, migrate.latest_version() + 1)), versions
-    assert migrate.latest_version() == 42
     notes = (ROOT / "docs" / "ops" / "upgrading.md").read_text()
     assert f"`schema_version` ({migrate.latest_version()} in 1.0)" in notes  # FZ-2: named for the release
 

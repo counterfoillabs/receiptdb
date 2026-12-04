@@ -87,7 +87,7 @@ volumes:
 {{- $sources := and .sources $root.Values.connectorSecret -}}
 {{- $subjectSecret := and $root.Values.requireSubjectSecret (not (hasKey $env "RECEIPTDB_SUBJECT_SECRET_FILE")) (not (hasKey $env "RECEIPTDB_SUBJECT_SECRET")) -}}
 {{- if and $subjectSecret (not $root.Values.existingSecret) }}
-{{- fail "RECEIPTDB_SUBJECT_SECRET has no source: set existingSecret to a Secret holding it, set RECEIPTDB_SUBJECT_SECRET_FILE in env, or set requireSubjectSecret: false (docs/ops/helm.md, \"The subject secret\")" }}
+{{- fail "RECEIPTDB_SUBJECT_SECRET has no source: set existingSecret to a Secret holding it, set RECEIPTDB_SUBJECT_SECRET_FILE in env, or set requireSubjectSecret: false (docs/ops/deploy.md, \"The subject secret\")" }}
 {{- end -}}
 image: {{ include "receiptdb.image" $root }}
 imagePullPolicy: {{ $root.Values.image.pullPolicy }}

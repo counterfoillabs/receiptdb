@@ -100,7 +100,7 @@ def test_sections_use_the_policy_headings_only():
 
 
 def test_nothing_is_removed_outside_a_major():
-    """ADR-0015 and docs/versioning.md: a stable thing goes only in a major; a minor or a patch deprecates."""
+    """ADR-0015 and docs/stability.md: a stable thing goes only in a major; a minor or a patch deprecates."""
     for v, _, body in released(CHANGELOG.read_text()):
         major, minor, patch, _ = key(v)
         if major >= 1 and (minor, patch) != (0, 0):
@@ -167,6 +167,6 @@ def test_the_page_states_the_decided_terms():
                   "SECURITY.md#supported-versions"):
         assert words in page, words
     assert "roughly every 6 to 8 weeks" in page
-    assert "roughly every 6 to 8 weeks" not in (ROOT / "docs" / "versioning.md").read_text()  # one home
-    assert "releases.md" in (ROOT / "docs" / "versioning.md").read_text()
+    assert "roughly every 6 to 8 weeks" not in (ROOT / "docs" / "stability.md").read_text()  # one home
+    assert "releases.md" in (ROOT / "docs" / "stability.md").read_text()
     assert "releases.md" in (ROOT / "docs" / "README.md").read_text()

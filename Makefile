@@ -2,7 +2,7 @@ PY := .venv/bin/python
 # CI's Python; the venv should match it
 PYTHON ?= python3.12
 
-.PHONY: test-fresh test-timing install install-live install-examples up up-postgres needs-venv down demo demo-enterprise demo-enterprise-live demo-ui demo-engineering demo-engineering-live demo-memory example-langchain example-llamaindex example-every-copy demo-assistant demo-web bench bench-real test test-transaction-pooler test-crash test-fault-histories test-ha test-ts coverage serve docker clean lock
+.PHONY: test-fresh test-timing install install-live install-examples up up-postgres needs-venv down demo demo-enterprise demo-enterprise-live demo-ui demo-engineering demo-engineering-live demo-memory example-langchain example-llamaindex example-every-copy demo-assistant demo-web bench bench-real test test-transaction-pooler test-crash test-fault-histories test-ha test-ts coverage serve docker clean lock docs-site
 
 # The installs come from uv.lock (M5-04): `uv sync --frozen` keeps .venv and the editable install, and --inexact keeps a
 # developer's other packages. `make lock` after changing pyproject.toml's dependencies; LOCK_ARGS="--upgrade-package
@@ -30,6 +30,14 @@ lock:
 
 # The vector stores (M3-16, M4-17) have no healthcheck their images can run, so they are awaited from here: without it a
 # suite started at once skips their round trips. Elasticsearch and OpenSearch take up to a minute to start.
+
+# The docs site (roadmap M6-04, decision 124): prep turns docs/ into Starlight's pages, then Astro builds docs-site/dist
+# (links checked, search indexed, the OpenAPI reference). Node 22.23.4 or later; DOCS_VERSION and DOCS_REF as prep.py's.
+docs-site: docs-site/node_modules/.package-lock.json
+	$(PY) docs-site/prep.py --version $${DOCS_VERSION:-1.0} --ref $${DOCS_REF:-main}
+	cd docs-site && ASTRO_TELEMETRY_DISABLED=1 npx --no-install astro build
+docs-site/node_modules/.package-lock.json: docs-site/package-lock.json
+	cd docs-site && npm ci
 
 up:
 	docker compose up -d --wait

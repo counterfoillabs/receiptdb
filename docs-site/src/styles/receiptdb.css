@@ -1,0 +1,94 @@
+/* receiptdb.ai's look on Starlight: its fonts (self-hosted, the site's own files) and its tokens
+   (site/receiptdb/index.html's :root): the night palette for the dark theme, the paper one for the light, the lime
+   accent (#c6f432) on dark and its ink (#4f6b00) on light, where lime on white wouldn't read. */
+@font-face { font-family: "Geist"; src: url("../fonts/Geist-var.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("../fonts/GeistMono-var.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+
+:root {
+  --sl-font: "Geist", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --sl-font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* dark: the site's night sections */
+  --sl-color-accent-low: #2a3505;
+  --sl-color-accent: #c6f432;
+  --sl-color-accent-high: #e6fb9f;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e6e8eb;
+  --sl-color-gray-2: #c9ccd2;
+  --sl-color-gray-3: #8d939d;
+  --sl-color-gray-4: #5a6069;
+  --sl-color-gray-5: #22262e;
+  --sl-color-gray-6: #161920;
+  --sl-color-black: #07080a;
+  --sl-color-bg-nav: #0f1115;
+  --sl-color-bg-sidebar: #0f1115;
+  --sl-color-hairline-light: #22262e;
+  --sl-color-hairline: #22262e;
+}
+
+:root[data-theme="light"] {
+  --sl-color-accent-low: #eefbc4;
+  --sl-color-accent: #4f6b00;
+  --sl-color-accent-high: #2c3c00;
+  --sl-color-white: #0a0b0d;
+  --sl-color-gray-1: #1d2026;
+  --sl-color-gray-2: #353a42;
+  --sl-color-gray-3: #555b65;
+  --sl-color-gray-4: #6b7179;
+  --sl-color-gray-5: #d6dae0;
+  --sl-color-gray-6: #e4e7eb;
+  --sl-color-gray-7: #f6f7f9;
+  --sl-color-black: #ffffff;
+  --sl-color-bg-nav: #ffffff;
+  --sl-color-bg-sidebar: #f6f7f9;
+  --sl-color-hairline-light: #e4e7eb;
+  --sl-color-hairline: #e4e7eb;
+}
+
+/* the site's headings: tight tracking, no extra weight */
+.sl-markdown-content :is(h1, h2, h3, h4), h1#_top { letter-spacing: -0.02em; }
+/* the accent as an underline on links in prose, as the site draws them */
+.sl-markdown-content a:not(:where(.not-content *)) { text-decoration-color: var(--sl-color-accent); text-underline-offset: 0.18em; }
+:root:not([data-theme="light"]) .sl-markdown-content a:not(:where(.not-content *)) { color: var(--sl-color-white); }
+
+/* the wordmark as on receiptdb.ai: the mark at 24px, the name in white (ink on light), 600 at 17px */
+.site-title { gap: 10px; font-size: 17px; font-weight: 600; letter-spacing: -0.015em; color: var(--sl-color-white); }
+.site-title img { height: 24px; width: 24px; }
+
+/* focus in the site's accent, not the browser's blue: the search box and everything else */
+:focus-visible { outline-color: var(--sl-color-accent); }
+#starlight__search .pagefind-ui__search-input:focus,
+#starlight__search .pagefind-ui__search-input:focus-visible { outline: 2px solid var(--sl-color-accent); outline-offset: 1px; }
+
+/* starlight-openapi's method badges in the site's palette: reads in lime, writes in its ink, deletes in its red */
+:root:root {
+  --rdb-get-bg: #2a3505;  --rdb-get-fg: #e6fb9f;  --rdb-get-border: #4f6b00;
+  --rdb-post-bg: #c6f432; --rdb-post-fg: #07080a; --rdb-post-border: #c6f432;
+  --rdb-put-bg: #f5b544;  --rdb-put-fg: #07080a;  --rdb-put-border: #f5b544;
+  --rdb-delete-bg: #ff6b5e; --rdb-delete-fg: #07080a; --rdb-delete-border: #ff6b5e;
+  --rdb-other-bg: #22262e; --rdb-other-fg: #c9ccd2; --rdb-other-border: #3a3f48;
+}
+:root:root[data-theme="light"] {
+  --rdb-get-bg: #eefbc4;  --rdb-get-fg: #2c3c00;  --rdb-get-border: #c6dd7a;
+  --rdb-post-bg: #4f6b00; --rdb-post-fg: #ffffff; --rdb-post-border: #4f6b00;
+  --rdb-other-bg: #f6f7f9; --rdb-other-fg: #353a42; --rdb-other-border: #d6dae0;
+}
+:root .sl-openapi-operation-method-badge[class] {
+  --sl-openapi-method-bg: var(--rdb-other-bg); --sl-openapi-method-border: var(--rdb-other-border); color: var(--rdb-other-fg);
+}
+:root .sl-openapi-operation-method-badge.get[class] {
+  --sl-openapi-method-bg: var(--rdb-get-bg); --sl-openapi-method-border: var(--rdb-get-border); color: var(--rdb-get-fg);
+}
+:root .sl-openapi-operation-method-badge:is(.post, .patch)[class] {
+  --sl-openapi-method-bg: var(--rdb-post-bg); --sl-openapi-method-border: var(--rdb-post-border); color: var(--rdb-post-fg);
+}
+:root .sl-openapi-operation-method-badge.put[class] {
+  --sl-openapi-method-bg: var(--rdb-put-bg); --sl-openapi-method-border: var(--rdb-put-border); color: var(--rdb-put-fg);
+}
+:root .sl-openapi-operation-method-badge.delete[class] {
+  --sl-openapi-method-bg: var(--rdb-delete-bg); --sl-openapi-method-border: var(--rdb-delete-border); color: var(--rdb-delete-fg);
+}
+
+/* The API reference's landing page opens with the OpenAPI document's own introduction (info.description); the
+   plugin's "Information" card under it, which only names the OpenAPI version, is left out */
+.sl-openapi-overview-meta { display: none; }

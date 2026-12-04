@@ -88,7 +88,7 @@ runs a full sync as the backstop.
   `behind` recheck drops exactly those documents (gone at the source) meanwhile. A full sync that refused retractions
   holds it the same way until a full sync under the limit (`--full --retract-limit 1` if they were deleted) completes.
 - **Running it.** `--watch` is a process, not a job: on the Helm chart, a `connectors:` entry is a Deployment of one
-  replica ([ops/helm.md](../../ops/helm.md)). It loads the embedding model once, takes the connector's lock for each pass
+  replica ([ops/deploy.md](../../ops/deploy.md#kubernetes-helm)). It loads the embedding model once, takes the connector's lock for each pass
   (a one-off `receipt-ee sync` gets in between two passes; a pass that meets one waits for the next poll), stops
   between batches on SIGTERM (what it didn't apply is applied by the next process), backs off on a database or source
   error, and exits 1 once the licence's grace period has passed. Without `--watch`, `receipt-ee sync` runs one pass:

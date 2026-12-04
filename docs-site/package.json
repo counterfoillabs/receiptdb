@@ -1,0 +1,23 @@
+{
+  "name": "receiptdb-docs-site",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "build": "astro build"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.43.2",
+    "astro": "7.4.14",
+    "astro-mermaid": "2.2.1",
+    "mermaid": "12.4.1",
+    "sharp": "0.35.6",
+    "starlight-links-validator": "0.27.1",
+    "starlight-openapi": "0.27.1"
+  },
+  "overrides": {
+    "form-data": "4.0.6"
+  }
+}

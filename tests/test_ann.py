@@ -930,10 +930,8 @@ def test_the_state_reads_only_this_databases_build_lock(led):
 
 def test_a_locking_build_leaves_a_running_build_alone(led):
     """Inside a transaction too, one build per model: with another process building, nothing is dropped or adopted."""
-    other = Ledger.connect(schema="receipt_test_ann")
+    other = _hold_build_lock(led.schema())
     try:
-        assert other.conn.execute("SELECT pg_try_advisory_lock(hashtext('receiptdb:ann'), "
-                                  "hashtext(current_schema() || ':' || %s)) AS ok", (EMB.model,)).fetchone()["ok"]
         oid = _hand_made(led)                                                  # as the builder's last moment reads
         with led.conn.transaction():
             result = led.create_ann_index(EMB.model)
@@ -941,7 +939,7 @@ def test_a_locking_build_leaves_a_running_build_alone(led):
         assert _index_oid(led) == oid and _setting(led, f"ann_dim:{EMB.model}") is None
         assert led.ann_index_state()["state"] == "building"
     finally:
-        other.close()
+        _release_build_lock(other)
 
 
 # ------------------------------------------- what a rebuild that died leaves beside the index (`_next`, `_old`)
@@ -1098,15 +1096,13 @@ def test_the_names_change_while_a_transaction_holds_the_index(led):
 def test_a_running_rebuild_is_not_a_leftover(led):
     led.create_ann_index(EMB.model)
     _beside(led, "_next")
-    other = Ledger.connect(schema="receipt_test_ann")
+    other = _hold_build_lock(led.schema())
     try:
-        assert other.conn.execute("SELECT pg_try_advisory_lock(hashtext('receiptdb:ann'), "
-                                  "hashtext(current_schema() || ':' || %s)) AS ok", (EMB.model,)).fetchone()["ok"]
         state = led.ann_index_state()
         assert state["state"] == "ready" and not state["leftover"]             # that build's own, while it runs
         assert state["building"]
     finally:
-        other.close()
+        _release_build_lock(other)
 
 
 def _hold_build_lock(schema: str, model: str = EMB.model) -> Ledger:

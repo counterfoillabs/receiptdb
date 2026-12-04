@@ -190,6 +190,24 @@ class TestHotQueries:
         assert rows_read(p, "records") <= KEYWORD_PER_TERM * 5, p  # bounded per term, though "shared" is in every passage
         assert uses_index(p, "records_fts_live_idx"), p  # the partial index (M2-25, GH-12): fts IS NOT NULL, not retired
 
+    def test_a_replays_term_counts_go_through_the_full_text_index(self, led, generic, monkeypatch):
+        """A replay counts each term over the passages active at its moment (GK-6): led by the full-text index,
+        never a scan of `records` or of the status history, which is read by key for the matches only. (After GH-12's
+        split index the count must say `NOT search_retired OR search_retired`, a BitmapOr of the live and retired
+        indexes: a bare `fts @@` matches neither partial index.)"""
+        from receiptdb import ledger as ledger_mod
+        from receiptdb.ledger import _DF_CACHE
+        monkeypatch.setattr(ledger_mod, "EARLY_RECORDS", 100)  # a moment late in the ledger: by the matches
+        at = led.conn.execute("SELECT now() AS t").fetchone()["t"]
+        _DF_CACHE.clear()
+        query, params = one(captured(led, lambda l: l._idf(["topic3", "item"], at=at)), "AS df")
+        if generic:  # sent unprepared (`prepare=False`): planned for its values, never under a generic plan
+            return
+        p = plan(led, query, params, generic=generic)
+        assert uses_index(p, "records_fts_"), p
+        assert not seq_scans(p, "records") and not seq_scans(p, "status_history"), p
+        assert rows_read(p, "records") <= 10_000 + 2 * N // 97 + 100, p  # "item" stops at the cap; "topic3" is 1/97
+
     def test_followups_read_about_what_they_return(self, led, generic):
         query, params = one(captured(led, lambda l: l.followups(limit=50)), "ORDER BY h.at DESC")
         assert len(led.followups(limit=50)) == 50
@@ -350,6 +368,160 @@ class TestHotQueries:
             led.conn.execute("ANALYZE records")
             p = plan(led, query, {**params, "page": 500}, generic=generic)
         assert rows_read(p, "records") < 2 * 500 and uses_index(p, "records_answers_created_id_idx"), (rows_read(p, "records"), p)
+
+
+@pytest.fixture(scope="module")
+def replay_led():
+    """A ledger with history (GK-6's replay total): 12,000 passages under 120 documents; 40 documents retracted, then
+    the moment `mid`, then 10 more retracted and 10 more written. Statistics stale, as in `led`."""
+    try:
+        ledger = Ledger.connect(schema="receipt_test_plans_replay")
+    except psycopg.OperationalError:
+        pytest.skip("Postgres not running; `make up`")
+    ledger.init_schema(reset=True)
+    for t in ("records", "status_history"):
+        ledger.conn.execute(f"ALTER TABLE {t} SET (autovacuum_enabled = false)")
+    ledger.conn.execute("ANALYZE records; ANALYZE status_history")  # empty tables: "tiny"
+
+    def write(first, count):
+        srcs = ledger.put_sources([{"uri": f"doc://r/{d}", "text": f"doc {d}", "labels": {"trust": "verified",
+                                    "license": "internal"}} for d in range(first, first + count)])
+        for at in range(0, count, 20):
+            ledger.derive_many([{"kind": "chunk", "payload": f"topic{(d * 100 + i) % 97} item {d}-{i} shared",
+                                 "inputs": [s], "transform": "split@1"}
+                                for d, s in enumerate(srcs[at:at + 20], first + at) for i in range(100)])
+
+    write(0, 120)
+    for d in range(40):
+        ledger.retract(f"doc://r/{d}", "withdrawn")
+    mid = ledger.conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+    for d in range(40, 50):
+        ledger.retract(f"doc://r/{d}", "withdrawn")
+    write(120, 10)
+    yield ledger, mid
+    ledger.close()
+
+
+def buffers(led, query: str, params) -> int:
+    """The shared buffers one run of the statement touches (EXPLAIN (ANALYZE, BUFFERS), rolled back): its cost, without
+    a clock."""
+    with led.conn.transaction(force_rollback=True):
+        p = led.conn.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, params,
+                             prepare=False).fetchone()["QUERY PLAN"][0]["Plan"]
+    return p["Shared Hit Blocks"] + p["Shared Read Blocks"]
+
+
+def test_a_replays_total_reads_what_changed_since(replay_led):
+    """A replay's exact total (GK-6, `_passages_at`) with a checkpoint near (the worker's, at `mid`): read-only, the
+    window's activity counted and moved through its indexes, so `records` and the status history are never scanned:
+    the passages written since `mid` by creation time, the status changes since through status_history_at_idx (0043),
+    with the statistics stale or current. In buffers the move costs a few for each row of activity, so its cost
+    follows the window, not the ledger. A replay never makes a pass (`_passages_by_pass` is the worker's)."""
+    led, mid = replay_led
+    led.conn.execute("DELETE FROM passage_totals")
+    led.conn.execute("INSERT INTO passage_totals (at, n) VALUES (%s, %s)", (mid, led._passages_by_pass(mid)))
+    late = led.conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+    statements = captured(led, lambda l: l._passages_at(late))
+    assert not any("LEFT JOIN changed" in q for q, _ in statements)  # no pass
+    moves = [one(statements, "AS activity"), one(statements, "AS d")]
+    for analyzed in (False, True):
+        with led.conn.transaction(force_rollback=True):
+            if analyzed:
+                led.conn.execute("ANALYZE records; ANALYZE status_history")
+            for query, params in moves:
+                p = plan(led, query, params, generic=False)
+                assert not seq_scans(p, "records") and not seq_scans(p, "status_history"), (analyzed, p)
+                # the 1,010 passages written since `mid` and the 1,010 changes since, each read once or twice
+                assert rows_read(p, "records") <= 3 * 1_010 and rows_read(p, "status_history") <= 3 * 1_010, p
+            assert uses_index(plan(led, *moves[1], generic=False), "status_history_at_idx")
+            # a few buffers for each row of the window's activity, whatever the ledger's size (the pass reads it all)
+            assert sum(buffers(led, q, p) for q, p in moves) <= 4 * 2 * 1_010, analyzed
+
+
+def test_a_replays_term_counts_read_the_full_text_index_alone(replay_led, monkeypatch):
+    """A replay's term counts (GK-6) are led by the full-text index and stop at the cap: never ANDed with
+    `records_created_id_idx` (every record written by the moment: 14.5 million entries a term at ten million passages,
+    in Fable's review), never a scan; the history is read by key only for matches changed after the moment."""
+    from receiptdb import ledger as ledger_mod
+    from receiptdb.ledger import _DF_CACHE
+    monkeypatch.setattr(ledger_mod, "EARLY_RECORDS", 100)  # a moment late in the ledger: by the matches
+    led, mid = replay_led
+    _DF_CACHE.clear()
+    terms, params = one(captured(led, lambda l: l._idf(["topic3", "item"], at=mid)), "AS df")
+    for analyzed in (False, True):
+        with led.conn.transaction(force_rollback=True):
+            if analyzed:
+                led.conn.execute("ANALYZE records; ANALYZE status_history")
+            p = plan(led, terms, params, generic=False)
+            assert uses_index(p, "records_fts_") and not uses_index(p, "records_created_id_idx"), (analyzed, p)
+            assert not seq_scans(p, "records") and not seq_scans(p, "status_history"), (analyzed, p)
+            # its matches, no more: "item" is in all 13,130 passages (read until 10,000 active at `mid`, the cap, with
+            # those inactive then), "topic3" in 1/97; the history read for the matches changed since `mid` alone
+            assert rows_read(p, "records") <= 13_130 + 13_130 // 97 + 100, p
+            assert rows_read(p, "status_history") <= 2 * 1_010, p
+
+
+def test_a_replays_term_counts_early_in_the_ledger_read_what_was_written_by_then(replay_led):
+    """At a moment early in the ledger (fewer than EARLY_RECORDS records written by it), a term is counted over the
+    records written by then, in order of writing, not over its matches, most of them written since: a common word's
+    every match was minutes at ten million passages (Fable's review). The plan walks `records_created_id_idx` and
+    reads at most those records a term, never the full-text index or a scan. With statistics: those of a table
+    analysed empty (this fixture's stale ones) make a scan and a sort look cheapest, as they are for a table that
+    small; a ledger large enough for it to matter has been analysed."""
+    from receiptdb.ledger import _DF_CACHE
+    led, _ = replay_led
+    # the first moment: its 120 sources (the passages come 2,000 a transaction, one moment each), under 1% of the
+    # table, as an early moment of a large ledger is
+    early = led.conn.execute("SELECT min(created_at) AS t FROM records").fetchone()["t"]
+    written = led.conn.execute("SELECT count(*) AS n FROM records WHERE created_at <= %s", (early,)).fetchone()["n"]
+    _DF_CACHE.clear()
+    terms, params = one(captured(led, lambda l: l._idf(["shared", "topic3"], at=early)), "AS df")
+    with led.conn.transaction(force_rollback=True):
+        led.conn.execute("ANALYZE records; ANALYZE status_history")
+        p = plan(led, terms, params, generic=False)
+    assert uses_index(p, "records_created_id_idx") and not uses_index(p, "records_fts_"), p
+    assert not seq_scans(p, "records"), p
+    assert rows_read(p, "records") <= 2 * written, (written, p)  # two terms, each over those written
+
+
+def test_a_word_common_only_since_the_moment_is_counted_from_two_indexes(replay_led):
+    """`receiptdb_df_at` (migration 0043): a word's count at a moment where its matches and the records written by it
+    meet, planned with only bitmap scans, `records_created_id_idx`'s always among them (with the full-text index's, a
+    bitmap AND, at scale), so the heap is read only for records written by the moment, never a scan nor every match of
+    the word (two million matches since were read one by one for minutes in Fable's review). Its SET clauses, as the
+    function runs them."""
+    led, mid = replay_led
+    with led.conn.transaction(force_rollback=True):
+        led.conn.execute("ANALYZE records; ANALYZE status_history")
+        led.conn.execute("SET LOCAL enable_seqscan = off; SET LOCAL enable_indexscan = off; "
+                         "SET LOCAL enable_indexonlyscan = off; SET LOCAL work_mem = '32MB'")
+        body = led.conn.execute("SELECT prosrc FROM pg_proc WHERE proname = 'receiptdb_df_at' AND "
+                                "pronamespace = current_schema()::regnamespace").fetchone()["prosrc"]
+        for name in ("term", "moment", "cap"):  # its parameters, as values
+            body = re.sub(rf"\b{name}\b", f"%({name})s", body)
+        p = led.conn.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + body, {"term": "item", "moment": mid, "cap": 10_000},
+                             prepare=False).fetchone()["QUERY PLAN"][0]["Plan"]
+    # bounded by the records written by the moment, whichever bitmap leads: at this size the planner reads that one
+    # alone; at six million records it ANDs the two (measured), never the word's matches alone
+    assert uses_index(p, "records_created_id_idx"), p
+    assert not seq_scans(p, "records") and not seq_scans(p, "status_history"), p
+
+
+def test_a_replays_total_is_the_total_then(replay_led):
+    """The corrected total equals a replay of every passage's status at the moment, as of `mid`, of the start and of
+    now: the count `_active_where` gives, the definition the correction reads from the other end."""
+    from receiptdb.ledger import _DF_CACHE, _active_where
+    led, mid = replay_led
+    first = led.conn.execute("SELECT min(created_at) - interval '1 second' AS t FROM records").fetchone()["t"]
+    now = led.conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+    for at in (mid, first, now):
+        _DF_CACHE.clear()
+        led._idf(["item"], at=at)
+        params: dict = {}
+        alive = _active_where(Policy(point_in_time=True, as_of=at), "r", params)
+        replayed = led.conn.execute(f"SELECT count(*) AS n FROM records r WHERE r.fts IS NOT NULL AND {alive}",
+                                    params).fetchone()["n"]
+        assert _DF_CACHE[f"{led.schema()}\0at"][(at, ("",))][0] == replayed, at
 
 
 def table_scans(led, table: str = "records") -> int:

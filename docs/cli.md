@@ -533,7 +533,7 @@ Name the active model; another name is taken while nothing is embedded under it,
 
 The search index (HNSW) of the active embedding model: part of setup, since without it search is exact and slows down as the corpus grows.
 
-    receipt index [-h] {build,status,prune} ...
+    receipt index [-h] {build,status,prune,checkpoints} ...
 
 ### `receipt index build`
 
@@ -579,6 +579,18 @@ Once retracted and superseded embeddings are a share of the index's entries (REC
 | `--model MODEL` |  | an embedding model (default: every model) |
 | `--min-share MIN_SHARE` |  | the share that triggers it (default: $RECEIPTDB_INDEX_PRUNE_SHARE or 0.1); 0 prunes whenever there's anything to prune |
 | `--full` |  | check every live passage for one to take out of the full-text index, not only the status changes since the last run |
+| `--json` |  | one JSON object per schema, for scripts |
+| `--all-tenants` |  | this schema and every ReceiptDB Enterprise tenant's (the Helm job uses this) |
+
+### `receipt index checkpoints`
+
+Write the replay checkpoints (the exact passage count at each settled hour) that point-in-time keyword and hybrid search read, up to now: what the server does in the background, for a ledger no server runs against. Safe to run any time.
+
+    receipt index checkpoints [-h] [--wait SECONDS] [--json] [--all-tenants]
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `--wait SECONDS` | `60.0` | how long to wait for the transactions open now to end, so that now is settled (default 60) |
 | `--json` |  | one JSON object per schema, for scripts |
 | `--all-tenants` |  | this schema and every ReceiptDB Enterprise tenant's (the Helm job uses this) |
 

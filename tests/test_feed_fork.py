@@ -683,6 +683,7 @@ def test_the_jumps_lock_is_released_when_the_jump_fails(led, other):
             led.conn.execute("SET LOCAL statement_timeout = '200ms'")
             led.conn.execute("SELECT receiptdb_feed_jump()")
         assert held() == 1  # the holder's alone
+        holder.execute("SELECT pg_advisory_unlock_all()")  # released now: a closed session's lock goes a moment later
     assert led.conn.execute("SELECT pg_sequence_last_value('feed_floor') AS v").fetchone()["v"] is None
     led.put_source("after", "doc://after", L)
     assert len(led.feed_forks()) == 1

@@ -190,7 +190,8 @@ CREATE TABLE IF NOT EXISTS status_history (
     at         timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS status_history_record_idx ON status_history (record_id, at);
--- (The trigger that writes status_history: receiptdb_status_history_v2, migration 0008.)
+-- (The trigger that writes status_history: receiptdb_status_history_v2, migration 0008; changes by time:
+-- status_history_at_idx, migration 0043.)
 
 -- Sealed vectors (Enterprise crypto-shredding with RECEIPTDB_SEAL_VECTORS=on; see Ledger.seal_vectors).
 -- vector_store is the durable copy of every vector: sealed under its subjects' keys when it has any,

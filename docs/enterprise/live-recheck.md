@@ -102,7 +102,7 @@ receipt-ee sync gdrive --folder-ids <id> --name drive-hr --watch --recheck behin
   records drop, `GET /v1/status` says why (`queues.connectors.<connector>.recheck`, with the mode, whether it is active,
   the bound and the credential it reads), and `ReceiptDBRecheckUnconfigured` fires. On the Helm chart, put the source
   tokens in `connectorSecret` and set `recheck` on the connector's entry: the API pods hold them only then
-  ([ops/helm.md](../ops/helm.md)).
+  ([ops/deploy.md](../ops/deploy.md#kubernetes-helm)).
 - **The label map in force is the server's** (`RECEIPTDB_SOURCE_LABELS` on the API server), read again within 30 s of
   an edit to the file. It can only tighten what the copy allows: a label it doesn't name drops the document, one that
   only it names adds its clause. When it differs from the one the connector's last sync ran with, `/v1/status` says so

@@ -1,0 +1,97 @@
+name: Docs site
+
+# The documentation site, docs.receiptdb.ai (Starlight over docs/; docs-site/). A pull request touching docs/ or
+# docs-site/ builds this tree's docs strict, the links validator included, and deploys nothing (`check`).
+#
+# The deploy follows a release that succeeded: the Release workflow's run for a `v*` tag push, completed with success
+# (a failed release publishes no docs), or a run by hand. It runs from the default branch, whose
+# docs-site/versions.json lists every minor; each is built from its tag's docs/ with the default branch's theme
+# (docs-site/assemble.py: latest and the released tag strict, older tags lenient; an older version that fails anyway
+# keeps the last deploy's copy, from that run's Pages artifact, kept 90 days; a release candidate never replaces a
+# published final, and one the docs don't take deploys nothing), assembled under /<x.y>/ with the root's refresh to the
+# latest, a 404 and a sitemap index. `build` reads and uploads; `deploy` holds the Pages token and only deploys. The
+# concurrency is the jobs', not the workflow's: every Release run starts this workflow, and one whose jobs skip must
+# not take a group that a real deploy waits in. Builds queue in one group and deploys in another, never cancelled. Only the public repository deploys: its tags are the export's commits, whose docs/ is the one readers get.
+# The custom domain is the repository's Pages setting (an Actions deploy ignores a CNAME file).
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  pull_request:
+    paths: ["docs/**", "docs-site/**", "scripts/check-anchors.py", ".github/workflows/docs-site.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ASTRO_TELEMETRY_DISABLED: "1"
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    concurrency: { group: "docs-site-${{ github.ref }}", cancel-in-progress: true }  # a newer push replaces the check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: "22.23.5" }
+      - run: npm ci
+        working-directory: docs-site
+      - run: python3 docs-site/assemble.py --out _site --docs docs  # the runner's Python 3.12; prep needs no install
+
+  build:
+    if: >-
+      github.repository == 'counterfoillabs/receiptdb' && (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency: { group: pages-build, cancel-in-progress: false }
+    permissions:
+      contents: read
+      actions: read  # the last deploy's Pages artifact
+    outputs:
+      deploy: ${{ steps.assemble.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:  # the default branch: its versions.json lists every minor (a patch's tag may sit on a release branch)
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0  # every version's tag, for git archive
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: "22.23.5" }
+      - run: npm ci
+        working-directory: docs-site
+      - name: Build every version
+        id: assemble
+        env:
+          GH_TOKEN: ${{ github.token }}  # --fetch-previous: the last deploy's tree, for an older version that fails
+          RELEASE_TAG: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || '' }}
+        run: python3 docs-site/assemble.py --out _site --fetch-previous _previous ${RELEASE_TAG:+--release-tag "$RELEASE_TAG"}
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: steps.assemble.outputs.deploy == 'true'
+        with: { path: _site, retention-days: 90 }  # the next deploy's fallback for an older version
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.deploy == 'true'  # a candidate the docs don't take deploys nothing
+    concurrency: { group: pages-deploy, cancel-in-progress: false }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - if: failure()
+        run: |
+          echo "::error::The Pages deploy was refused or failed. Check the repository's settings (the releasing guide's \"Docs site (once)\"): Pages' source is GitHub Actions, the github-pages environment allows the default branch to deploy, and the custom domain is docs.receiptdb.ai. Then re-run this workflow."
+          exit 1

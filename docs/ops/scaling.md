@@ -63,7 +63,7 @@ Building the index is part of setup:
   ledger's build (one build at a time in the database, below).
   `--all-tenants` covers this schema and, with Enterprise, every tenant's ledger; `receipt index status` shows the state.
 - **The Helm chart runs it** as a Job at every install and upgrade (`indexJob.enabled`, on by default), which the
-  release doesn't wait for, so a long first build never fails `helm upgrade` ([helm.md](helm.md)).
+  release doesn't wait for, so a long first build never fails `helm upgrade` ([the Helm chart](deploy.md#kubernetes-helm)).
 - **The server builds it by itself** (`RECEIPTDB_AUTO_INDEX`, on by default), in the background, once a ledger
   has 5,000 vectors and no index (checked at startup and after searches; every tenant's ledger). Every ReceiptDB
   build (the server's, `POST /v1/ann-index`'s, `receipt index build`'s and so the Helm job's, `receipt index
@@ -296,6 +296,29 @@ point-in-time search runs exactly instead of through the index. `receipt index s
 replaces an index on demand. The new index takes the old one's name in one step, so a rebuild stopped at any
 point (a Job's deadline, a killed pod) leaves search on the old index or the new one, never without one; what it
 leaves beside it is reported as `leftover` and cleared by the next build.
+
+**Point-in-time keyword search** (<a id="point-in-time-keyword-search"></a>). A point-in-time keyword or hybrid
+search weighs each word by how rare it was at its moment, over the passages active then, exactly, so the same moment
+always ranks the same. It reads that count from the nearest of the ledger's replay checkpoints (`passage_totals`: the
+passages active at a moment) and the writes and status changes between, never writing or scanning anything itself.
+The server writes the checkpoints in the background, one process per database at a time (an advisory lock), every
+ledger's on a connection of its own: one at the end of every hour with activity, and of every minute in an hour
+heavier than a replay may read, once no transaction in the database that started before that moment is still open (so
+none can land behind it; read from `pg_locks`, which every role sees). A prepared transaction holds them back until it
+ends, and an old open transaction (a long `pg_dump`, say) delays them: an hour behind, the server logs what holds them.
+A ledger's first checkpoints walk it from its first record in transactions of up to 2,000,000 rows each, a time that
+grows with its records. A ledger no server runs against gets them from `receipt index checkpoints`. A replay whose moment
+has more than 2,000,000 writes and status changes between it and every checkpoint answers 503 `ReplayNotReady` with
+`Retry-After`: before the checkpoints near it are written, and, as a lasting limit, inside a single minute that holds
+more than 4,000,000 of them (about 67,000 a second for the whole minute), away from the minute's ends. Each word's
+count reads its matches until 10,000 count or 40,000 are read; a word with more matches than that, few of them active
+at the moment (one that became common since), is counted where its matches and the records written by the moment
+meet, from their two indexes, at a cost that grows with the records written by the moment: rare and bounded, and
+from a cold cache on a ledger of tens of millions of records it can pass the statement timeout
+(`RECEIPTDB_STATEMENT_TIMEOUT`), answering 503 with `Retry-After`, which a warm retry answers. At a moment
+fewer than 100,000 records old, the words are counted over those records.
+Archiving the status history (`receipt archive-events`) deletes the checkpoints before its cut; a replay of a moment
+before the cut counts without the history the archive took, so its result can change after the archive.
 
 **What tells you it's missing.** `/v1/status` and `/ready` report `ann_index` (`state`: `none`,
 `missing`, `building`, `invalid` or `ready`, or `unknown` while a lock on the index or its table keeps its catalog

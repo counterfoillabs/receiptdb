@@ -1,7 +1,7 @@
 # Releases and support
 
 For anyone running ReceiptDB who needs to know how a release is made, what a release candidate promises, and how long
-each release gets fixes. What a release may change is [versioning.md](versioning.md); how a security report is
+each release gets fixes. What a release may change is [stability.md](stability.md#versioning-and-deprecation); how a security report is
 handled, and what counts as severity 1, is [SECURITY.md](../SECURITY.md).
 
 ## How a release is made
@@ -15,7 +15,7 @@ licence holders. The Community release workflow signs the image and the Helm cha
 
 One version covers all of these: the image, the package, the client and the chart of a release carry its number, and
 what this page says about a release applies to each. A client works with a server of its own minor or any later 1.x
-one, since a minor only adds to the stable surface ([versioning.md](versioning.md)); a client newer than the server may
+one, since a minor only adds to the stable surface ([stability.md](stability.md#versioning-and-deprecation)); a client newer than the server may
 call what that server doesn't have yet, so upgrade the server first.
 
 Minor releases come roughly every 6 to 8 weeks and patch releases as needed.
@@ -43,7 +43,7 @@ What a candidate promises:
   `--pre`).
 
 What it doesn't: a candidate gets no fixes of its own (the fix is the next candidate, or 1.0.0) and reaches end of life
-when 1.0.0 ships, and compatibility starts at 1.0.0 ([versioning.md](versioning.md)).
+when 1.0.0 ships, and compatibility starts at 1.0.0 ([stability.md](stability.md#versioning-and-deprecation)).
 
 Release candidates are Community's: Enterprise's first 1.0 release follows 1.0.0. Later minor releases may have
 candidates too; none are promised.

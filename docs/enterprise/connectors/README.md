@@ -19,7 +19,7 @@ SharePoint, Google Drive (scoped by a shared drive or folders) and the object st
 ([Object storage](object-storage.md)) read a change feed: run them with
 `--watch`, a long-running process that applies a revocation within the source's feed lag plus a `--poll` and the
 time to apply it, about a minute at the defaults by design, measured against SharePoint and Google Drive ([Change-driven
-syncs](change-feeds.md)); a 60 s bound would need change notifications, which are on the [roadmap](../../roadmap.md). Run the others on a schedule, for example every few minutes, and give it that schedule
+syncs](change-feeds.md)); a 60 s bound would need change notifications, which are on the [roadmap](../../what-is-receiptdb.md#what-comes-next). Run the others on a schedule, for example every few minutes, and give it that schedule
 with `--interval` (seconds, default 3600) so monitoring knows when one is overdue ([Running syncs safely](operations.md)).
 Each full sync compares the source with what was last synced (an incremental pass does the same for each item the
 feed says changed):

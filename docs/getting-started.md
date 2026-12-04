@@ -117,8 +117,7 @@ See [the frameworks guide](guides/frameworks.md) for LangChain, LlamaIndex, Lang
 - [worked-example.md](worked-example.md): withdraw a source and erase a person, every step checked from the database; no model or key.
 - [configuration.md](configuration.md): every setting.
 - [building-on-the-api.md](building-on-the-api.md): the key, a UI's backend, the clients, the events cursor.
-- [stability.md](stability.md): which routes, commands and adapters are stable, beta or experimental.
-- [versioning.md](versioning.md): what a release may change, and how a stable thing is deprecated.
+- [stability.md](stability.md): which routes, commands and adapters are stable, beta or experimental, what a release may change, and how a stable thing is deprecated.
 - [limitations.md](limitations.md): what each feature covers, and where its edges are.
 - [upgrading.md](ops/upgrading.md): moving to a new release.
 - [ReceiptDB Enterprise](enterprise/README.md): SSO and SCIM, permission-syncing
