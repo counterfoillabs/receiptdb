@@ -6,13 +6,13 @@ About 10 minutes. You need Python 3.12+ and Docker.
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
-pip install "receiptdb[live,server,client,pdf,office]==1.0.0rc1"
+pip install "receiptdb[live,server,client,pdf,office]==1.0.0rc1" httpx
 receipt --version
 ```
 
 `live` adds the local embedding model (`BAAI/bge-small-en-v1.5`, downloaded on first use) and the
 Anthropic SDK; `pdf` adds PDF text extraction, and `office` adds Word and PowerPoint. For just the
-Python library, `pip install receiptdb==1.0.0rc1` is enough.
+Python library, `pip install receiptdb==1.0.0rc1 httpx` is enough.
 
 `pip` installs the latest compatible dependencies. The container images pin the exact versions from the repository's
 `uv.lock`, as a clone's `make install` does.
