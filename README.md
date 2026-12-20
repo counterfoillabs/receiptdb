@@ -11,7 +11,7 @@ Every chunk, embedding, agent memory, summary and answer stored in ReceiptDB car
 > **Status: release candidate.** This is a release candidate of 1.0.0, the first supported release; it is for evaluation. This README and `docs/` describe `main`.
 
 ```bash
-pip install "receiptdb[live]==1.0.0rc1"       # then: docs/getting-started.md
+pip install "receiptdb[live]==1.0.0rc1" httpx # then: docs/getting-started.md
 ```
 
 ---
